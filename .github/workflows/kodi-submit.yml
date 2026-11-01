@@ -1,8 +1,11 @@
 name: Submit to official Kodi repository
 
-# Every version tag opens a pull request on xbmc/repo-plugins for each Kodi
-# branch below, from the linaspurinis/repo-plugins fork. Needs repo secrets
-# GH_TOKEN (classic PAT with public_repo, of the fork's owner) and EMAIL.
+# Every version tag opens a pull request on xbmc/repo-plugins' omega branch,
+# from the linaspurinis/repo-plugins fork. Only omega: an add-on in the omega
+# repo is also served to piers while its dependencies work on both, so a
+# piers PR is a duplicate the Kodi reviewers have asked us not to send.
+# Needs repo secrets GH_TOKEN (classic PAT with public_repo, of the fork's
+# owner) and EMAIL.
 on:
   push:
     tags:
@@ -14,20 +17,15 @@ on:
 jobs:
   submit:
     runs-on: ubuntu-latest
-    strategy:
-      # One at a time: both push branches to the same fork
-      max-parallel: 1
-      matrix:
-        kodi-version: [omega, piers]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Submit service.mdblist-scrobbler to ${{ matrix.kodi-version }}
+      - name: Submit service.mdblist-scrobbler to omega
         uses: xbmc/action-kodi-addon-submitter@v1.3
         with:
           kodi-repository: repo-plugins
-          kodi-version: ${{ matrix.kodi-version }}
+          kodi-version: omega
           addon-id: service.mdblist-scrobbler
           kodi-matrix: false
           sub-directory: false
