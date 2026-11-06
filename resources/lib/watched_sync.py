@@ -227,7 +227,8 @@ def _apply_watched(record, status, remote_at, changes=None):
         if local_ts and remote_ts and local_ts > remote_ts:
             return False
         # A write Kodi refused (logged) leaves both sides as they were: not
-        # recorded as synced, so nothing is pushed back and the next pull retries
+        # recorded as synced, so nothing is pushed back; a full pull retries it
+        # (an incremental one has moved past it)
         if not _set_watched(record, playcount=0):
             return False
         # Keep the snapshot current, so a later entry for this item in the

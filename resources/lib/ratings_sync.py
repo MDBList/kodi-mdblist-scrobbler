@@ -172,7 +172,8 @@ def _apply_rating(match, rating, changes):
         _record_pulled(changes, match, rating)
         return False
     if not _set_rating(match, rating):
-        # Not recorded as synced, so the next pull retries and nothing is pushed back
+        # Not recorded as synced, so nothing is pushed back; a full pull retries it
+        # (an incremental one has moved past it)
         return False
     # Keep the snapshot current, so a later entry for this item in the same
     # batch (rated, then un-rated) compares against this state
