@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.3.18] - 2026-11-06
+
+* Fixed one movie or episode Kodi refuses a watched or rating change for (e.g. removed from the library during a sync) failing the whole sync. That item is now skipped with a warning in the log and the rest of the sync carries on.
+
 ## [1.3.17] - 2026-10-30
 
 * Fixed watch times being off by an hour for anything watched on the other side of a daylight-saving change, which made every such watch be sent to MDBList again after each switch.
