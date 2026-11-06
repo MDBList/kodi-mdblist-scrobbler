@@ -3,7 +3,7 @@ import datetime
 import xbmc
 
 from resources.lib import library_snapshot, mdblist_api, sync_payload, sync_state
-from resources.lib.utils import jsonrpc_request, local_time_to_utc_iso, parse_datetime, utc_iso_to_local_time
+from resources.lib.utils import JSONRPCError, jsonrpc_request, local_time_to_utc_iso, parse_datetime, utc_iso_to_local_time
 
 CATEGORY = "watched"
 
@@ -151,10 +151,22 @@ def _set_watched(record, playcount, lastplayed=None):
     params = {"playcount": playcount}
     if lastplayed:
         params["lastplayed"] = lastplayed
-    if record["dbtype"] == "movie":
-        jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
-    else:
-        jsonrpc_request("VideoLibrary.SetEpisodeDetails", dict(params, episodeid=record["dbid"]))
+    # Returns whether Kodi saved it. One item Kodi refuses (e.g. removed from
+    # the library since the snapshot) is logged and skipped, not left to
+    # fail the whole sync.
+    try:
+        if record["dbtype"] == "movie":
+            jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
+        else:
+            jsonrpc_request("VideoLibrary.SetEpisodeDetails", dict(params, episodeid=record["dbid"]))
+    except JSONRPCError as exception:
+        xbmc.log(
+            "MDBList Sync: Kodi couldn't save watched state for {} (dbid {}), skipped - {}".format(
+                _describe(record), record["dbid"], exception),
+            level=xbmc.LOGWARNING,
+        )
+        return False
+    return True
 
 
 def _new_pull_changes():
@@ -214,7 +226,10 @@ def _apply_watched(record, status, remote_at, changes=None):
             return False
         if local_ts and remote_ts and local_ts > remote_ts:
             return False
-        _set_watched(record, playcount=0)
+        # A write Kodi refused (logged) leaves both sides as they were: not
+        # recorded as synced, so nothing is pushed back and the next pull retries
+        if not _set_watched(record, playcount=0):
+            return False
         # Keep the snapshot current, so a later entry for this item in the
         # same batch (watched, then unwatched) compares against this state
         record["playcount"] = 0
@@ -230,7 +245,8 @@ def _apply_watched(record, status, remote_at, changes=None):
         # rewrites the whole library (thousands of rows in a shared MySQL DB)
         _record_pulled(changes, record, watched=True, lastplayed=new_lastplayed)
         return False
-    _set_watched(record, playcount=max(record["playcount"], 1), lastplayed=new_lastplayed)
+    if not _set_watched(record, playcount=max(record["playcount"], 1), lastplayed=new_lastplayed):
+        return False
     record["playcount"] = max(record["playcount"], 1)
     record["lastplayed"] = new_lastplayed
     _record_pulled(changes, record, watched=True, lastplayed=new_lastplayed)

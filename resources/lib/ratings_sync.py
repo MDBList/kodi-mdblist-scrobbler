@@ -3,7 +3,7 @@ import datetime
 import xbmc
 
 from resources.lib import library_snapshot, mdblist_api, sync_payload, sync_state
-from resources.lib.utils import jsonrpc_request
+from resources.lib.utils import JSONRPCError, jsonrpc_request
 
 CATEGORY = "ratings"
 JOURNAL_CATEGORY = "rated"
@@ -111,11 +111,22 @@ def push_single(record):
 # Kodi has nothing to compare against.
 
 def _set_rating(record, rating):
+    """Returns whether Kodi saved it -- one item Kodi refuses is logged and
+    skipped, not left to fail the whole sync."""
     params = {"userrating": rating}
-    if record["dbtype"] == "movie":
-        jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
-    else:
-        jsonrpc_request("VideoLibrary.SetEpisodeDetails", dict(params, episodeid=record["dbid"]))
+    try:
+        if record["dbtype"] == "movie":
+            jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
+        else:
+            jsonrpc_request("VideoLibrary.SetEpisodeDetails", dict(params, episodeid=record["dbid"]))
+    except JSONRPCError as exception:
+        xbmc.log(
+            "MDBList Sync: Kodi couldn't save rating for {} '{}' (dbid {}), skipped - {}".format(
+                record["dbtype"], record.get("title"), record["dbid"], exception),
+            level=xbmc.LOGWARNING,
+        )
+        return False
+    return True
 
 
 def _new_pull_changes():
@@ -160,7 +171,9 @@ def _apply_rating(match, rating, changes):
         # record it as synced
         _record_pulled(changes, match, rating)
         return False
-    _set_rating(match, rating)
+    if not _set_rating(match, rating):
+        # Not recorded as synced, so the next pull retries and nothing is pushed back
+        return False
     # Keep the snapshot current, so a later entry for this item in the same
     # batch (rated, then un-rated) compares against this state
     match["userrating"] = rating
