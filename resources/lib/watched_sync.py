@@ -144,6 +144,38 @@ def push_single(record):
 
 # --- pull: MDBList -> Kodi -------------------------------------------------
 
+def _same_second(a, b):
+    """Kodi's lastplayed strings ("YYYY-MM-DD HH:MM:SS", naive local time --
+    compared as Kodi returns them, no timezone conversion) to the second;
+    empty and missing are the same."""
+    return (a or "")[:19] == (b or "")[:19]
+
+
+def _changed_since(expected, current):
+    """Whether an item's watched state in Kodi, as (playcount, lastplayed),
+    differs from what a pull decided on -- e.g. re-watched, or marked
+    unwatched, after the snapshot."""
+    return (expected[0] or 0) != (current[0] or 0) or not _same_second(expected[1], current[1])
+
+
+def _read_watch_state(record):
+    """The item's current (playcount, lastplayed) in Kodi, or None if Kodi no
+    longer has it. Raises JSONRPCError if the query itself fails."""
+    if record["dbtype"] == "movie":
+        details = jsonrpc_request(
+            "VideoLibrary.GetMovieDetails",
+            {"movieid": record["dbid"], "properties": ["playcount", "lastplayed"]},
+        ).get("moviedetails")
+    else:
+        details = jsonrpc_request(
+            "VideoLibrary.GetEpisodeDetails",
+            {"episodeid": record["dbid"], "properties": ["playcount", "lastplayed"]},
+        ).get("episodedetails")
+    if not details:
+        return None
+    return details.get("playcount") or 0, details.get("lastplayed") or None
+
+
 def _set_watched(record, playcount, lastplayed=None):
     # Only send lastplayed when we have a real value -- e.g. on removal this
     # leaves it untouched, matching Kodi's own "mark unwatched" behavior
@@ -155,6 +187,24 @@ def _set_watched(record, playcount, lastplayed=None):
     # the library since the snapshot) is logged and skipped, not left to
     # fail the whole sync.
     try:
+        # The decision was made against the snapshot (or this pull's own
+        # earlier write, kept in record); a change in Kodi since then is
+        # newer, so it wins over the remote one. Its live push was skipped
+        # while this sync held the lock; skipping here leaves the item out of
+        # the synced state too, so the next sync's push diff sends it.
+        # Deciding again on the fresh state instead would let an older remote
+        # watch undo an unwatch, which carries no timestamp to win with.
+        # Narrows the window to this read and the write below; doesn't close it.
+        current = _read_watch_state(record)
+        if current is None:
+            xbmc.log("MDBList Sync: watched pull skipped {} - no longer in the library".format(_describe(record)), level=xbmc.LOGDEBUG)
+            return False
+        if _changed_since((record["playcount"], record.get("lastplayed")), current):
+            xbmc.log(
+                "MDBList Sync: watched pull skipped {} - changed in Kodi since the library snapshot".format(_describe(record)),
+                level=xbmc.LOGDEBUG,
+            )
+            return False
         if record["dbtype"] == "movie":
             jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
         else:
@@ -167,6 +217,16 @@ def _set_watched(record, playcount, lastplayed=None):
         )
         return False
     return True
+
+
+def _lastplayed_after_write(record):
+    """The item's lastplayed as Kodi stored it, read back after a write; the
+    record's own value if that read fails."""
+    try:
+        current = _read_watch_state(record)
+    except JSONRPCError:
+        current = None
+    return current[1] if current else record.get("lastplayed")
 
 
 def _new_pull_changes():
@@ -234,6 +294,9 @@ def _apply_watched(record, status, remote_at, changes=None):
         # Keep the snapshot current, so a later entry for this item in the
         # same batch (watched, then unwatched) compares against this state
         record["playcount"] = 0
+        # Kodi may keep or clear lastplayed on unwatch: take what it kept, so
+        # a later entry for this item compares against Kodi's actual state
+        record["lastplayed"] = _lastplayed_after_write(record)
         _record_pulled(changes, record, watched=False)
         return True
 

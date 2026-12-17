@@ -1,0 +1,136 @@
+"""A pull decides against a library snapshot, and must not write over a
+watched state the user changed in Kodi after it was taken (MDBList Emby
+plugin issue #10; the same pattern applies here).
+
+Run from the repo root (kodistubs provides xbmc):
+  uv run python -m unittest tests.test_snapshot_drift
+"""
+import unittest
+from unittest import mock
+
+from resources.lib import watched_sync
+
+WATCHED = "2026-01-01 20:00:00"
+REWATCHED = "2026-01-05 21:00:00"
+# Between the two, in UTC -- days apart, so the device timezone can't flip it
+REMOVED_ON_MDBLIST = "2026-01-03T12:00:00Z"
+NEWER_REMOTE_WATCH = "2026-01-03T12:00:00Z"
+
+
+def _movie(playcount, lastplayed):
+    return {
+        "dbtype": "movie",
+        "dbid": 7,
+        "title": "Memento",
+        "ids": {"tmdb": 77},
+        "playcount": playcount,
+        "lastplayed": lastplayed,
+        "userrating": 0,
+    }
+
+
+class FakeKodi:
+    """Kodi's JSON-RPC for one movie: Get/SetMovieDetails over its state.
+    clear_lastplayed_on_unwatch picks how Kodi treats lastplayed on unwatch."""
+
+    def __init__(self, playcount, lastplayed, exists=True, clear_lastplayed_on_unwatch=False):
+        self.state = {"playcount": playcount, "lastplayed": lastplayed or ""}
+        self.exists = exists
+        self.clear_lastplayed_on_unwatch = clear_lastplayed_on_unwatch
+        self.writes = []
+
+    def __call__(self, method, params=None):
+        if method == "VideoLibrary.GetMovieDetails":
+            if not self.exists:
+                return {}
+            return {"moviedetails": dict(self.state, movieid=params["movieid"])}
+        if method == "VideoLibrary.SetMovieDetails":
+            self.writes.append(params)
+            self.state["playcount"] = params["playcount"]
+            if "lastplayed" in params:
+                self.state["lastplayed"] = params["lastplayed"]
+            elif params["playcount"] == 0 and self.clear_lastplayed_on_unwatch:
+                self.state["lastplayed"] = ""
+            return "OK"
+        raise AssertionError("unexpected call " + method)
+
+
+class SnapshotDriftTests(unittest.TestCase):
+    def _apply(self, kodi, record, status, remote_at, changes):
+        with mock.patch.object(watched_sync, "jsonrpc_request", kodi):
+            return watched_sync._apply_watched(record, status, remote_at, changes)
+
+    def test_rewatched_after_snapshot_keeps_the_rewatch_over_an_older_remote_removal(self):
+        snapshot = _movie(1, WATCHED)
+        kodi = FakeKodi(2, REWATCHED)
+        changes = watched_sync._new_pull_changes()
+
+        applied = self._apply(kodi, snapshot, "removed", REMOVED_ON_MDBLIST, changes)
+
+        self.assertFalse(applied)
+        self.assertEqual(kodi.writes, [])
+        self.assertEqual(kodi.state["playcount"], 2)
+        # Not recorded as removed: the next push diff still sees the item as
+        # changed and sends the re-watch
+        self.assertFalse(changes["removed"])
+        self.assertFalse(changes["upserts"])
+
+    def test_unwatched_after_snapshot_keeps_the_unwatch_over_a_remote_watch(self):
+        snapshot = _movie(1, WATCHED)
+        kodi = FakeKodi(0, WATCHED)
+        changes = watched_sync._new_pull_changes()
+
+        applied = self._apply(kodi, snapshot, "active", NEWER_REMOTE_WATCH, changes)
+
+        self.assertFalse(applied)
+        self.assertEqual(kodi.writes, [])
+        self.assertFalse(changes["upserts"])
+
+    def test_unchanged_since_snapshot_applies_as_before(self):
+        snapshot = _movie(1, WATCHED)
+        kodi = FakeKodi(1, WATCHED)
+        changes = watched_sync._new_pull_changes()
+
+        applied = self._apply(kodi, snapshot, "removed", REMOVED_ON_MDBLIST, changes)
+
+        self.assertTrue(applied)
+        self.assertEqual(len(kodi.writes), 1)
+        self.assertEqual(kodi.state["playcount"], 0)
+        self.assertEqual(changes["removed"], {"movie:tmdb:77"})
+
+    def test_item_gone_since_snapshot_is_skipped_and_not_recorded(self):
+        snapshot = _movie(0, None)
+        kodi = FakeKodi(0, None, exists=False)
+        changes = watched_sync._new_pull_changes()
+
+        applied = self._apply(kodi, snapshot, "active", NEWER_REMOTE_WATCH, changes)
+
+        self.assertFalse(applied)
+        self.assertEqual(kodi.writes, [])
+        self.assertFalse(changes["upserts"])
+
+    def test_watch_unwatch_watch_in_one_batch_compares_against_its_own_writes(self):
+        # Kodi clearing lastplayed on unwatch must not read as a local change
+        # to the third entry: the record takes what Kodi kept
+        record = _movie(0, None)
+        kodi = FakeKodi(0, None, clear_lastplayed_on_unwatch=True)
+        changes = watched_sync._new_pull_changes()
+
+        self.assertTrue(self._apply(kodi, record, "active", "2026-01-02T12:00:00Z", changes))
+        self.assertTrue(self._apply(kodi, record, "removed", "2026-01-03T12:00:00Z", changes))
+        self.assertTrue(self._apply(kodi, record, "active", "2026-01-04T12:00:00Z", changes))
+
+        self.assertEqual(len(kodi.writes), 3)
+        self.assertEqual(kodi.state["playcount"], 1)
+        self.assertIn("movie:tmdb:77", changes["upserts"])
+
+    def test_changed_since_compares_to_the_second(self):
+        self.assertFalse(watched_sync._changed_since((1, "2026-01-01 20:00:00"), (1, "2026-01-01 20:00:00")))
+        self.assertFalse(watched_sync._changed_since((0, None), (0, "")))
+        self.assertTrue(watched_sync._changed_since((1, WATCHED), (2, WATCHED)))
+        self.assertTrue(watched_sync._changed_since((1, WATCHED), (1, REWATCHED)))
+        self.assertTrue(watched_sync._changed_since((0, None), (1, WATCHED)))
+
+
+if __name__ == "__main__":
+    unittest.main()
