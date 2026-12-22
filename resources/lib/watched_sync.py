@@ -355,7 +355,33 @@ def _apply_episode_entry(snapshot, show_ids, season, episode, status, remote_at,
         )
         return False, None
     key = library_snapshot.canonical_episode_key(match["show_ids"], match["season"], match["episode"])
-    return _apply_watched(match, status, remote_at, changes), key
+    applied = _apply_watched(match, status, remote_at, changes)
+    if applied:
+        _copy_to_file_siblings(snapshot, match)
+    return applied, key
+
+
+def _copy_to_file_siblings(snapshot, record):
+    """Kodi keeps playcount and lastplayed per file, so a write to one episode
+    of a multi-episode file (e.g. "S10E17-18") changes the others too. Copies
+    the written state onto their snapshot records, or a later entry for E18
+    in this pull sees Kodi differ from its record, takes that for a local
+    change and is skipped -- and the next push sends E18 again with E17's
+    date."""
+    file = record.get("file")
+    if not file:
+        return
+    by_file = snapshot.get("_episodes_by_file")
+    if by_file is None:
+        by_file = {}
+        for episode in snapshot.get("episode_records") or ():
+            if episode.get("file"):
+                by_file.setdefault(episode["file"], []).append(episode)
+        snapshot["_episodes_by_file"] = by_file
+    for sibling in by_file.get(file, ()):
+        if sibling is not record:
+            sibling["playcount"] = record["playcount"]
+            sibling["lastplayed"] = record.get("lastplayed")
 
 
 def _pull_full(snapshot, server_time, trusted=False, seed=False):
