@@ -34,9 +34,11 @@ DEFAULT_BASE_URL = "https://api.mdblist.com"
 START_ENDPOINT = "/v2/scrobble/start"
 PAUSE_ENDPOINT = "/v2/scrobble/pause"
 STOP_ENDPOINT = "/v2/scrobble/stop"
-# The player name MDBList shows for this add-on's sessions, sent on every call:
-# a start then pauses only what Kodi itself left playing
-APP_NAME = "Kodi"
+# The player name MDBList shows for this add-on's sessions ("Scrobbling from
+# ..."), sent on every call: a start then pauses only what this add-on left
+# playing. Names the add-on too, not just Kodi, so its sessions are told apart
+# from any other Kodi add-on reporting to MDBList
+APP_NAME = "Kodi (MDBList add-on)"
 
 
 class PlayerMonitor(xbmc.Player):

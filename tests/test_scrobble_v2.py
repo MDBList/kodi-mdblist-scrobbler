@@ -59,7 +59,7 @@ class ScrobbleV2Tests(unittest.TestCase):
         endpoint, url, payload = posted[0]
         self.assertEqual(endpoint, "/v2/scrobble/stop")
         self.assertEqual(url, "https://api.mdblist.com/v2/scrobble/stop")
-        self.assertEqual(payload["app_name"], "Kodi")
+        self.assertEqual(payload["app_name"], "Kodi (MDBList add-on)")
         self.assertEqual(payload["progress"], 83.33)
 
     def test_409_already_recorded_is_not_logged_as_an_error(self):
