@@ -208,7 +208,7 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
                 level=xbmc.LOGDEBUG,
             )
             if changes is not None:
-                changes["skipped_changed_locally"] = True
+                changes["retry_in_full_pull"] = True
             return False
         if record["dbtype"] == "movie":
             jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
@@ -220,6 +220,9 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
                 _describe(record), record["dbid"], exception),
             level=xbmc.LOGWARNING,
         )
+        # The cursor moves on: a full pull on the next trusted run retries it
+        if changes is not None:
+            changes["retry_in_full_pull"] = True
         return False
     return True
 
@@ -237,7 +240,7 @@ def _lastplayed_after_write(record):
 def _new_pull_changes():
     """Known-items changes from one pull run: what it made watched (upserts)
     and unwatched (removed) in Kodi -- see _record_pulled."""
-    return {"upserts": {}, "removed": set(), "skipped_changed_locally": False}
+    return {"upserts": {}, "removed": set(), "retry_in_full_pull": False}
 
 
 def _record_pulled(changes, record, watched, lastplayed=None):
@@ -472,7 +475,7 @@ def _pull_full_apply(snapshot, server_time, trusted, seed, changes):
     # dropped -- the pending flag makes the next trusted run (see pull())
     # redo this full reconcile.
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
-    sync_state.set_full_reconcile_pending(CATEGORY, hold_removals or changes["skipped_changed_locally"])
+    sync_state.set_full_reconcile_pending(CATEGORY, hold_removals or changes["retry_in_full_pull"])
 
     if hold_removals:
         return {"pulled_applied": applied, "mode": "full", "skipped_remove": len(candidate_removals)}
@@ -573,9 +576,10 @@ def _pull_incremental_apply(snapshot, entries, server_time, changes):
 
     _persist_pull_changes(changes)
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
-    if changes["skipped_changed_locally"]:
-        # The cursor has moved past entries skipped for a change made in Kodi
-        # meanwhile: a full pull on the next trusted run decides them again
+    if changes["retry_in_full_pull"]:
+        # The cursor has moved past entries left unapplied (changed in Kodi
+        # meanwhile, or a refused write): a full pull on the next trusted run
+        # decides them again
         sync_state.set_full_reconcile_pending(CATEGORY, True)
     return {"pulled_applied": applied, "mode": "incremental"}
 

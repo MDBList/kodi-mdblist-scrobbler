@@ -145,6 +145,20 @@ class SnapshotDriftTests(unittest.TestCase):
         state.set_synced_at.assert_called_once()
         state.set_full_reconcile_pending.assert_called_once_with(watched_sync.CATEGORY, True)
 
+    def test_incremental_pull_with_a_refused_write_has_the_next_trusted_run_pull_in_full(self):
+        class RefusingKodi(FakeKodi):
+            def __call__(self, method, params=None):
+                if method == "VideoLibrary.SetMovieDetails":
+                    raise watched_sync.JSONRPCError("database is locked")
+                return FakeKodi.__call__(self, method, params)
+
+        entry = {"category": "watched", "item_type": "movie", "ids": {"tmdb": 77},
+                 "status": "active", "value_at": NEWER_REMOTE_WATCH}
+
+        state = self._pull_incremental(RefusingKodi(0, None), _movie(0, None), entry)
+
+        state.set_full_reconcile_pending.assert_called_once_with(watched_sync.CATEGORY, True)
+
     def test_incremental_pull_without_a_local_change_leaves_the_pending_flag_alone(self):
         kodi = FakeKodi(0, None)
         entry = {"category": "watched", "item_type": "movie", "ids": {"tmdb": 77},
