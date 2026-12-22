@@ -131,8 +131,9 @@ def _set_rating(record, rating):
 
 def _new_pull_changes():
     """Known-items changes from one pull run: what it rated (upserts) and
-    unrated (removed) in Kodi -- see _record_pulled."""
-    return {"upserts": {}, "removed": set()}
+    unrated (removed) in Kodi -- see _record_pulled -- and whether Kodi
+    refused a rating, so the next run must pull in full to apply it again."""
+    return {"upserts": {}, "removed": set(), "retry_in_full_pull": False}
 
 
 def _record_pulled(changes, record, rating):
@@ -172,8 +173,10 @@ def _apply_rating(match, rating, changes):
         _record_pulled(changes, match, rating)
         return False
     if not _set_rating(match, rating):
-        # Not recorded as synced, so nothing is pushed back; a full pull retries it
-        # (an incremental one has moved past it)
+        # Not recorded as synced, so nothing is pushed back; a full pull on the
+        # next run retries it (an incremental one has moved past it)
+        if changes is not None:
+            changes["retry_in_full_pull"] = True
         return False
     # Keep the snapshot current, so a later entry for this item in the same
     # batch (rated, then un-rated) compares against this state
@@ -229,6 +232,7 @@ def _pull_full_apply(snapshot, server_time, changes):
 
     _persist_pull_changes(changes)
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
+    sync_state.set_full_reconcile_pending(CATEGORY, changes["retry_in_full_pull"])
     return {"pulled_applied": applied, "mode": "full"}
 
 
@@ -270,6 +274,10 @@ def _pull_incremental_apply(snapshot, entries, server_time, changes):
 
     _persist_pull_changes(changes)
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
+    if changes["retry_in_full_pull"]:
+        # The cursor has moved past a rating Kodi refused to save: a full pull
+        # on the next run applies it again
+        sync_state.set_full_reconcile_pending(CATEGORY, True)
     return {"pulled_applied": applied, "mode": "incremental"}
 
 
@@ -279,6 +287,13 @@ def pull(snapshot, server_time):
     since = sync_state.get_synced_at(CATEGORY)
     if not since:
         xbmc.log("MDBList Sync: ratings pull has no cursor - running full pull", level=xbmc.LOGDEBUG)
+        return _pull_full(snapshot, server_time)
+
+    if sync_state.get_full_reconcile_pending(CATEGORY):
+        xbmc.log(
+            "MDBList Sync: ratings pull has ratings Kodi refused to save in an earlier run - running full pull",
+            level=xbmc.LOGDEBUG,
+        )
         return _pull_full(snapshot, server_time)
 
     journal = mdblist_api.fetch_journal(since=since)
