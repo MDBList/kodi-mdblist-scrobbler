@@ -191,12 +191,16 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
         # earlier write, kept in record); a change in Kodi since then is
         # newer, so it wins over the remote one. Its live push was skipped
         # while this sync held the lock; skipping here leaves the item out of
-        # the synced state too, so the next sync's push diff sends it. A push
-        # doesn't send every change, though (a partial play moves only
-        # lastplayed), so the skip is noted in changes and a full pull on the
-        # next trusted run decides the remote change again rather than losing it.
-        # Deciding again on the fresh state instead would let an older remote
-        # watch undo an unwatch, which carries no timestamp to win with.
+        # the synced state too, so the next sync's push diff sends it -- a
+        # watch or a new lastplayed (the diff compares dates), or an unwatch.
+        # The one change no push carries is a remote watch skipped for an item
+        # still unwatched here, whose lastplayed only moved: that is noted in
+        # changes, and a full pull on the next trusted run decides it again,
+        # where a playcount of 0 lets the remote watch apply. A full pull
+        # would get the others wrong -- a remote unwatch comes back dated by
+        # the server, newer than the local play -- and so would deciding again
+        # on the fresh state here: an older remote watch would undo an
+        # unwatch, which carries no timestamp to win with.
         # Narrows the window to this read and the write below; doesn't close it.
         current = _read_watch_state(record)
         if current is None:
@@ -207,8 +211,9 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
                 "MDBList Sync: watched pull skipped {} - changed in Kodi since the library snapshot".format(_describe(record)),
                 level=xbmc.LOGDEBUG,
             )
-            if changes is not None:
-                changes["retry_in_full_pull"] = True
+            still_unwatched = playcount > 0 and not record["playcount"] and not current[0]
+            if changes is not None and still_unwatched:
+                changes["remote_watch_skipped"] = True
             return False
         if record["dbtype"] == "movie":
             jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
@@ -222,7 +227,7 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
         )
         # The cursor moves on: a full pull on the next trusted run retries it
         if changes is not None:
-            changes["retry_in_full_pull"] = True
+            changes["save_refused"] = True
         return False
     return True
 
@@ -239,8 +244,10 @@ def _lastplayed_after_write(record):
 
 def _new_pull_changes():
     """Known-items changes from one pull run: what it made watched (upserts)
-    and unwatched (removed) in Kodi -- see _record_pulled."""
-    return {"upserts": {}, "removed": set(), "retry_in_full_pull": False}
+    and unwatched (removed) in Kodi -- see _record_pulled -- and what it left
+    for a full pull on the next trusted run: a write Kodi refused, or a remote
+    watch skipped for an item still unwatched (see _set_watched)."""
+    return {"upserts": {}, "removed": set(), "save_refused": False, "remote_watch_skipped": False}
 
 
 def _record_pulled(changes, record, watched, lastplayed=None):
@@ -474,8 +481,13 @@ def _pull_full_apply(snapshot, server_time, trusted, seed, changes):
     # hold again) until a trusted run came along. The held removals aren't
     # dropped -- the pending flag makes the next trusted run (see pull())
     # redo this full reconcile.
+    #
+    # Set before the cursor moves, so an interrupted run can't leave the
+    # cursor past what still needs deciding. A write refused here, in a full
+    # pull, isn't flagged again: it was the retry, and one item Kodi always
+    # refuses would otherwise make every trusted run a full pull.
+    sync_state.set_full_reconcile_pending(CATEGORY, hold_removals or changes["remote_watch_skipped"])
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
-    sync_state.set_full_reconcile_pending(CATEGORY, hold_removals or changes["retry_in_full_pull"])
 
     if hold_removals:
         return {"pulled_applied": applied, "mode": "full", "skipped_remove": len(candidate_removals)}
@@ -575,12 +587,13 @@ def _pull_incremental_apply(snapshot, entries, server_time, changes):
         )
 
     _persist_pull_changes(changes)
-    sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
-    if changes["retry_in_full_pull"]:
-        # The cursor has moved past entries left unapplied (changed in Kodi
-        # meanwhile, or a refused write): a full pull on the next trusted run
-        # decides them again
+    if changes["save_refused"] or changes["remote_watch_skipped"]:
+        # The cursor moves past entries left unapplied (a refused write, or a
+        # remote watch no push makes up for): a full pull on the next trusted
+        # run decides them again. Set first, so an interrupted run can't move
+        # the cursor without it.
         sync_state.set_full_reconcile_pending(CATEGORY, True)
+    sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
     return {"pulled_applied": applied, "mode": "incremental"}
 
 

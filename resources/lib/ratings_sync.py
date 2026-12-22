@@ -174,8 +174,9 @@ def _apply_rating(match, rating, changes):
         return False
     if not _set_rating(match, rating):
         # Not recorded as synced, so nothing is pushed back; a full pull on the
-        # next run retries it (an incremental one has moved past it)
-        if changes is not None:
+        # next run retries a rating (an incremental one has moved past it). Not
+        # an un-rate: the full pull only lists the ratings MDBList has.
+        if changes is not None and rating > 0:
             changes["retry_in_full_pull"] = True
         return False
     # Keep the snapshot current, so a later entry for this item in the same
@@ -231,8 +232,13 @@ def _pull_full_apply(snapshot, server_time, changes):
             applied += 1
 
     _persist_pull_changes(changes)
+    # A rating refused here, in a full pull, isn't flagged again: this was the
+    # retry, and one rating Kodi always refuses would otherwise make every run
+    # a full pull. Cleared before the cursor moves, which is safe: if the run
+    # stops between the two, the next one reads the journal from the old
+    # cursor again.
+    sync_state.set_full_reconcile_pending(CATEGORY, False)
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
-    sync_state.set_full_reconcile_pending(CATEGORY, changes["retry_in_full_pull"])
     return {"pulled_applied": applied, "mode": "full"}
 
 
@@ -273,11 +279,12 @@ def _pull_incremental_apply(snapshot, entries, server_time, changes):
         )
 
     _persist_pull_changes(changes)
-    sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
     if changes["retry_in_full_pull"]:
-        # The cursor has moved past a rating Kodi refused to save: a full pull
-        # on the next run applies it again
+        # The cursor moves past a rating Kodi refused to save: a full pull on
+        # the next run applies it again. Set first, so an interrupted run
+        # can't move the cursor without it.
         sync_state.set_full_reconcile_pending(CATEGORY, True)
+    sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
     return {"pulled_applied": applied, "mode": "incremental"}
 
 

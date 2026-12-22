@@ -159,6 +159,58 @@ class SnapshotDriftTests(unittest.TestCase):
 
         state.set_full_reconcile_pending.assert_called_once_with(watched_sync.CATEGORY, True)
 
+    def test_incremental_pull_skipping_a_remote_watch_for_a_local_unwatch_leaves_it_to_the_push(self):
+        # Watched in the snapshot, unwatched since: the push sends the unwatch;
+        # a full pull would bring the remote watch back over it
+        kodi = FakeKodi(0, WATCHED)
+        entry = {"category": "watched", "item_type": "movie", "ids": {"tmdb": 77},
+                 "status": "active", "value_at": NEWER_REMOTE_WATCH}
+
+        state = self._pull_incremental(kodi, _movie(1, WATCHED), entry)
+
+        self.assertEqual(kodi.writes, [])
+        state.set_full_reconcile_pending.assert_not_called()
+
+    def test_incremental_pull_skipping_a_remote_unwatch_for_a_local_play_leaves_it_to_the_push(self):
+        # Re-watched since the snapshot: the push sends the new date; a full
+        # pull would unwatch it, dated by the server after the local play
+        kodi = FakeKodi(2, REWATCHED)
+        entry = {"category": "watched", "item_type": "movie", "ids": {"tmdb": 77},
+                 "status": "removed", "value_at": REMOVED_ON_MDBLIST}
+
+        state = self._pull_incremental(kodi, _movie(1, WATCHED), entry)
+
+        self.assertEqual(kodi.writes, [])
+        state.set_full_reconcile_pending.assert_not_called()
+
+    def test_incremental_pull_sets_the_pending_flag_before_moving_the_cursor(self):
+        kodi = FakeKodi(0, REWATCHED)
+        entry = {"category": "watched", "item_type": "movie", "ids": {"tmdb": 77},
+                 "status": "active", "value_at": NEWER_REMOTE_WATCH}
+
+        state = self._pull_incremental(kodi, _movie(0, None), entry)
+
+        calls = [c[0] for c in state.mock_calls if c[0] in ("set_full_reconcile_pending", "set_synced_at")]
+        self.assertEqual(calls, ["set_full_reconcile_pending", "set_synced_at"])
+
+    def test_full_pull_does_not_flag_a_write_refused_again(self):
+        # The full pull was the retry: one item Kodi always refuses mustn't
+        # make every trusted run a full pull
+        class RefusingKodi(FakeKodi):
+            def __call__(self, method, params=None):
+                if method == "VideoLibrary.SetMovieDetails":
+                    raise watched_sync.JSONRPCError("database is locked")
+                return FakeKodi.__call__(self, method, params)
+
+        data = {"movies": [{"movie": {"ids": {"tmdb": 77}}, "last_watched_at": NEWER_REMOTE_WATCH}], "episodes": []}
+        snapshot = {"movie": {"tmdb:77": _movie(0, None)}}
+        with mock.patch.object(watched_sync, "jsonrpc_request", RefusingKodi(0, None)), \
+                mock.patch.object(watched_sync.mdblist_api, "fetch_sync_items", return_value=data), \
+                mock.patch.object(watched_sync, "sync_state") as state:
+            watched_sync._pull_full_apply(snapshot, "2026-01-06T00:00:00Z", True, False, watched_sync._new_pull_changes())
+
+        state.set_full_reconcile_pending.assert_called_once_with(watched_sync.CATEGORY, False)
+
     def test_incremental_pull_without_a_local_change_leaves_the_pending_flag_alone(self):
         kodi = FakeKodi(0, None)
         entry = {"category": "watched", "item_type": "movie", "ids": {"tmdb": 77},

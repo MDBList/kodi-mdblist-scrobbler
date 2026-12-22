@@ -60,6 +60,14 @@ class FailedWriteTests(unittest.TestCase):
         self.assertFalse(changes["upserts"])
         self.assertTrue(changes["retry_in_full_pull"])
 
+    def test_refused_unrate_is_not_left_for_a_full_pull(self):
+        # The full pull only lists the ratings MDBList has: it couldn't apply it
+        record = _episode(userrating=8)
+        changes = ratings_sync._new_pull_changes()
+        with mock.patch.object(ratings_sync, "jsonrpc_request", _refuse):
+            ratings_sync._apply_rating(record, 0, changes)
+        self.assertFalse(changes["retry_in_full_pull"])
+
     def _movie_snapshot(self):
         return dict(_episode(), dbtype="movie", ids={"tmdb": 77})
 
