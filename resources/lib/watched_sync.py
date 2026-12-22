@@ -176,7 +176,7 @@ def _read_watch_state(record):
     return details.get("playcount") or 0, details.get("lastplayed") or None
 
 
-def _set_watched(record, playcount, lastplayed=None):
+def _set_watched(record, playcount, lastplayed=None, changes=None):
     # Only send lastplayed when we have a real value -- e.g. on removal this
     # leaves it untouched, matching Kodi's own "mark unwatched" behavior
     # rather than forcing an empty/invalid date onto the library row.
@@ -191,7 +191,10 @@ def _set_watched(record, playcount, lastplayed=None):
         # earlier write, kept in record); a change in Kodi since then is
         # newer, so it wins over the remote one. Its live push was skipped
         # while this sync held the lock; skipping here leaves the item out of
-        # the synced state too, so the next sync's push diff sends it.
+        # the synced state too, so the next sync's push diff sends it. A push
+        # doesn't send every change, though (a partial play moves only
+        # lastplayed), so the skip is noted in changes and a full pull on the
+        # next trusted run decides the remote change again rather than losing it.
         # Deciding again on the fresh state instead would let an older remote
         # watch undo an unwatch, which carries no timestamp to win with.
         # Narrows the window to this read and the write below; doesn't close it.
@@ -204,6 +207,8 @@ def _set_watched(record, playcount, lastplayed=None):
                 "MDBList Sync: watched pull skipped {} - changed in Kodi since the library snapshot".format(_describe(record)),
                 level=xbmc.LOGDEBUG,
             )
+            if changes is not None:
+                changes["skipped_changed_locally"] = True
             return False
         if record["dbtype"] == "movie":
             jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
@@ -232,7 +237,7 @@ def _lastplayed_after_write(record):
 def _new_pull_changes():
     """Known-items changes from one pull run: what it made watched (upserts)
     and unwatched (removed) in Kodi -- see _record_pulled."""
-    return {"upserts": {}, "removed": set()}
+    return {"upserts": {}, "removed": set(), "skipped_changed_locally": False}
 
 
 def _record_pulled(changes, record, watched, lastplayed=None):
@@ -289,7 +294,7 @@ def _apply_watched(record, status, remote_at, changes=None):
         # A write Kodi refused (logged) leaves both sides as they were: not
         # recorded as synced, so nothing is pushed back; a full pull retries it
         # (an incremental one has moved past it)
-        if not _set_watched(record, playcount=0):
+        if not _set_watched(record, playcount=0, changes=changes):
             return False
         # Keep the snapshot current, so a later entry for this item in the
         # same batch (watched, then unwatched) compares against this state
@@ -309,7 +314,7 @@ def _apply_watched(record, status, remote_at, changes=None):
         # rewrites the whole library (thousands of rows in a shared MySQL DB)
         _record_pulled(changes, record, watched=True, lastplayed=new_lastplayed)
         return False
-    if not _set_watched(record, playcount=max(record["playcount"], 1), lastplayed=new_lastplayed):
+    if not _set_watched(record, playcount=max(record["playcount"], 1), lastplayed=new_lastplayed, changes=changes):
         return False
     record["playcount"] = max(record["playcount"], 1)
     record["lastplayed"] = new_lastplayed
@@ -467,7 +472,7 @@ def _pull_full_apply(snapshot, server_time, trusted, seed, changes):
     # dropped -- the pending flag makes the next trusted run (see pull())
     # redo this full reconcile.
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
-    sync_state.set_full_reconcile_pending(CATEGORY, hold_removals)
+    sync_state.set_full_reconcile_pending(CATEGORY, hold_removals or changes["skipped_changed_locally"])
 
     if hold_removals:
         return {"pulled_applied": applied, "mode": "full", "skipped_remove": len(candidate_removals)}
@@ -568,6 +573,10 @@ def _pull_incremental_apply(snapshot, entries, server_time, changes):
 
     _persist_pull_changes(changes)
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
+    if changes["skipped_changed_locally"]:
+        # The cursor has moved past entries skipped for a change made in Kodi
+        # meanwhile: a full pull on the next trusted run decides them again
+        sync_state.set_full_reconcile_pending(CATEGORY, True)
     return {"pulled_applied": applied, "mode": "incremental"}
 
 
@@ -603,7 +612,7 @@ def pull(snapshot, server_time, trusted=False, seed=False):
 
     if trusted and sync_state.get_full_reconcile_pending(CATEGORY):
         xbmc.log(
-            "MDBList Sync: watched pull has held removals from an earlier run - running full pull",
+            "MDBList Sync: watched pull has held removals or skipped changes from an earlier run - running full pull",
             level=xbmc.LOGDEBUG,
         )
         return _pull_full(snapshot, server_time, trusted)

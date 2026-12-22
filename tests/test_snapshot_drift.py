@@ -124,6 +124,37 @@ class SnapshotDriftTests(unittest.TestCase):
         self.assertEqual(kodi.state["playcount"], 1)
         self.assertIn("movie:tmdb:77", changes["upserts"])
 
+    def _pull_incremental(self, kodi, record, entry):
+        snapshot = {"movie": {"tmdb:77": record}}
+        with mock.patch.object(watched_sync, "jsonrpc_request", kodi), \
+                mock.patch.object(watched_sync, "sync_state") as state:
+            watched_sync._pull_incremental_apply(snapshot, [entry], "2026-01-06T00:00:00Z", watched_sync._new_pull_changes())
+        return state
+
+    def test_incremental_pull_skipping_a_local_change_has_the_next_trusted_run_pull_in_full(self):
+        # A partial play after the snapshot moved only lastplayed: no push
+        # sends that, and the cursor moves past the remote watch -- so a full
+        # pull has to decide it again, or it's lost until one happens to run
+        kodi = FakeKodi(0, REWATCHED)
+        entry = {"category": "watched", "item_type": "movie", "ids": {"tmdb": 77},
+                 "status": "active", "value_at": NEWER_REMOTE_WATCH}
+
+        state = self._pull_incremental(kodi, _movie(0, None), entry)
+
+        self.assertEqual(kodi.writes, [])
+        state.set_synced_at.assert_called_once()
+        state.set_full_reconcile_pending.assert_called_once_with(watched_sync.CATEGORY, True)
+
+    def test_incremental_pull_without_a_local_change_leaves_the_pending_flag_alone(self):
+        kodi = FakeKodi(0, None)
+        entry = {"category": "watched", "item_type": "movie", "ids": {"tmdb": 77},
+                 "status": "active", "value_at": NEWER_REMOTE_WATCH}
+
+        state = self._pull_incremental(kodi, _movie(0, None), entry)
+
+        self.assertEqual(len(kodi.writes), 1)
+        state.set_full_reconcile_pending.assert_not_called()
+
     def test_changed_since_compares_to_the_second(self):
         self.assertFalse(watched_sync._changed_since((1, "2026-01-01 20:00:00"), (1, "2026-01-01 20:00:00")))
         self.assertFalse(watched_sync._changed_since((0, None), (0, "")))
