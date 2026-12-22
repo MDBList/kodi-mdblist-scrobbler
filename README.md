@@ -53,17 +53,19 @@ Additionally, the current progress is sent at a regular interval while a movie o
 
 Events are mapped to MDBList endpoints as follows:
 
-| Event    | MDBList endpoint  |
-|----------|-------------------|
-| start    | /scrobble/start   |
-| pause    | /scrobble/pause   |
-| resume   | /scrobble/start   |
-| stop     | /scrobble/stop    |
-| end      | /scrobble/stop    |
-| seek     | /scrobble/start   |
-| interval | /scrobble/start   |
+| Event    | MDBList endpoint     |
+|----------|----------------------|
+| start    | /v2/scrobble/start   |
+| pause    | /v2/scrobble/pause   |
+| resume   | /v2/scrobble/start   |
+| stop     | /v2/scrobble/stop    |
+| end      | /v2/scrobble/stop    |
+| seek     | /v2/scrobble/start   |
+| interval | /v2/scrobble/start   |
 
 Each event can be enabled or disabled individually in the addon settings.
+
+Only a stop (or end) at or past 80% records the play in MDBList's watch history; a start or pause never does, and a pause keeps the position to resume from. A play already recorded within the last 24 hours isn't recorded again. Keep the **stop** and **end** events enabled, or plays aren't recorded by scrobbling (the watched-status sync still sends Kodi's own watched marks).
 
 ### Playback progress reporting
 
@@ -84,7 +86,9 @@ The following examples provide the usual structure which will be used for sendin
     "imdb": "tt0088763"
     }
   },
-  "progress": 0.0
+  "progress": 0.0,
+  "app_name": "Kodi",
+  "app_version": "1.3.18"
 }
 ```
 
@@ -103,7 +107,9 @@ The following examples provide the usual structure which will be used for sendin
       }
     }
   },
-  "progress": 0.0
+  "progress": 0.0,
+  "app_name": "Kodi",
+  "app_version": "1.3.18"
 }
 ```
 

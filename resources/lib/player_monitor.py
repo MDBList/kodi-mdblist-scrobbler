@@ -29,6 +29,14 @@ MIN_INTERVAL_MINUTES = 5
 # the interval scrobble's 15 minutes it could be that far behind
 POSITION_REFRESH_SECONDS = 5
 DEFAULT_BASE_URL = "https://api.mdblist.com"
+# Scrobble v2: a start or pause never marks watched; a stop at or past the
+# watched mark records the play at the stop time
+START_ENDPOINT = "/v2/scrobble/start"
+PAUSE_ENDPOINT = "/v2/scrobble/pause"
+STOP_ENDPOINT = "/v2/scrobble/stop"
+# The player name MDBList shows for this add-on's sessions, sent on every call:
+# a start then pauses only what Kodi itself left playing
+APP_NAME = "Kodi"
 
 
 class PlayerMonitor(xbmc.Player):
@@ -168,6 +176,7 @@ class PlayerMonitor(xbmc.Player):
                     }
                 },
                 "progress": progress_percent,
+                "app_name": APP_NAME,
                 "app_version": xbmcaddon.Addon().getAddonInfo("version")
             }
 
@@ -182,6 +191,7 @@ class PlayerMonitor(xbmc.Player):
                     "ids": movie_ids
                 },
                 "progress": progress_percent,
+                "app_name": APP_NAME,
                 "app_version": xbmcaddon.Addon().getAddonInfo("version")
             }
 
@@ -224,6 +234,12 @@ class PlayerMonitor(xbmc.Player):
         if response is None:
             return
 
+        if response.status_code == 409:
+            # Already recorded within 24 hours (e.g. a rewatch, or a second stop
+            # of the same play): nothing was saved, and nothing is wrong
+            xbmc.log("MDBList Scrobbler: '{}' to {} already recorded recently (409)".format(event, endpoint), level=xbmc.LOGDEBUG)
+            return
+
         if response.status_code >= 400:
             if response.status_code == 429:
                 # Daily quota or short-window throttle: every further tick
@@ -232,7 +248,7 @@ class PlayerMonitor(xbmc.Player):
                 self.interval_paused_until = time.monotonic() + (
                     retry_after if retry_after is not None else INTERVAL_RATE_LIMIT_PAUSE_SECONDS
                 )
-            elif response.status_code == 404 and endpoint == "/scrobble/start" and self.video_info is video_info:
+            elif response.status_code == 404 and endpoint == START_ENDPOINT and self.video_info is video_info:
                 # MDBList doesn't know this title; re-sending it every tick
                 # won't change that before the playback ends (unless a newer
                 # playback started while this request was in flight)
@@ -297,11 +313,11 @@ class PlayerMonitor(xbmc.Player):
 
     def event_to_endpoint(self, event: str):
         if event in ["start", "resume", "seek", "interval"]:
-            return "/scrobble/start"
+            return START_ENDPOINT
         if event == "pause":
-            return "/scrobble/pause"
+            return PAUSE_ENDPOINT
         if event in ["stop", "end"]:
-            return "/scrobble/stop"
+            return STOP_ENDPOINT
         return None
 
     def infer_media_type(self, item: dict):
