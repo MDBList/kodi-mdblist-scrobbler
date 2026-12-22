@@ -216,6 +216,34 @@ class PlaybackPositionTests(unittest.TestCase):
 
         self.assertEqual((monitor.playing_file, monitor.current_time), ("/tv/show/s01e02.mkv", 60))
 
+    def test_a_timer_read_of_the_same_file_restarting_is_not_taken_for_this_play(self):
+        # Repeat-one: A ended and Kodi restarted it; a timer tick reads the
+        # new play before onPlayBackStarted runs
+        playback = FakePlayback(position=EPISODE_SECONDS - 3)
+        monitor = _monitor(playback)
+        monitor.update_time()
+        playback.position = 1
+        monitor.update_time(from_timer=True)
+
+        self.assertEqual(monitor.current_time, EPISODE_SECONDS - 3)
+
+        sent = []
+        monitor.send_request = lambda event, use_cached_time=False: sent.append((event, monitor.get_progress_percent()))
+        with mock.patch.object(monitor, "prompt_for_rating"):
+            monitor.finalize_previous_playback_on_transition()
+
+        self.assertEqual(sent, [("stop", 99.88)])
+
+    def test_a_seek_back_from_the_end_still_refreshes_the_position(self):
+        playback = FakePlayback(position=EPISODE_SECONDS - 3)
+        monitor = _monitor(playback)
+        monitor.update_time()
+        playback.position = 60
+        monitor.send_request = lambda event, use_cached_time=False: None
+        monitor.onPlayBackSeek(60 * 1000, 0)
+
+        self.assertEqual(monitor.current_time, 60)
+
     def test_end_without_a_known_runtime_leaves_the_prompt_fallback_alone(self):
         playback = FakePlayback()
         playback.playing = False

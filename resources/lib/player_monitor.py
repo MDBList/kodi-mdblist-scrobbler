@@ -493,7 +493,7 @@ class PlayerMonitor(xbmc.Player):
 
         # Started and stopped with the interval timer, so pause, resume, a new
         # title and shutdown all handle it too
-        position_timer = Timer(POSITION_REFRESH_SECONDS, self.update_time)
+        position_timer = Timer(POSITION_REFRESH_SECONDS, lambda: self.update_time(from_timer=True))
         self.position_timer = position_timer
         position_timer.start()
 
@@ -508,7 +508,13 @@ class PlayerMonitor(xbmc.Player):
         self.interval_timer.stop()
         self.interval_timer = None
 
-    def update_time(self):
+    def update_time(self, from_timer=False):
+        """Caches the position. from_timer: a periodic read, not one for a
+        player event, which may come before onPlayBackStarted when Kodi
+        restarts the same file (repeat-one, or listed twice in a playlist):
+        a jump from the end back to the start is then the next play, and
+        isn't taken for this one's position. A real seek back is read by
+        onPlayBackSeek."""
         with self.position_lock:
             generation = self.playback_generation
         # Playback can end between the check and the reads (Kodi then raises):
@@ -523,6 +529,8 @@ class PlayerMonitor(xbmc.Player):
             return
         with self.position_lock:
             if generation != self.playback_generation or self.is_another_item(playing_file):
+                return
+            if from_timer and self.is_restart(total_time, current_time):
                 return
             self.playing_file = playing_file
             self.total_time, self.current_time = total_time, current_time
@@ -542,6 +550,19 @@ class PlayerMonitor(xbmc.Player):
         runtime still grows is the same item."""
         return bool(self.playing_file) and playing_file != self.playing_file
 
+    def is_restart(self, total_time, current_time):
+        """Whether a read jumps from within the end margin of the cached
+        position back out of it, as a restart of the same file does."""
+        if not self.total_time or self.current_time is None:
+            return False
+        was_at_end = self.total_time - self.current_time <= self.end_margin(self.total_time)
+        return was_at_end and total_time - current_time > self.end_margin(total_time)
+
+    @staticmethod
+    def end_margin(total_time):
+        """How close to the end a position counts as played to the end."""
+        return max(END_MARGIN_REFRESHES * POSITION_REFRESH_SECONDS, total_time * END_MARGIN_FRACTION)
+
     def mark_played_to_end(self):
         """Playback reached the end: the position is the whole runtime. Kodi
         can't be asked any more, and the cached one may be from up to
@@ -550,8 +571,7 @@ class PlayerMonitor(xbmc.Player):
         far from the end, and that isn't a watch."""
         if not self.total_time or self.current_time is None:
             return
-        margin = max(END_MARGIN_REFRESHES * POSITION_REFRESH_SECONDS, self.total_time * END_MARGIN_FRACTION)
-        if self.total_time - self.current_time <= margin:
+        if self.total_time - self.current_time <= self.end_margin(self.total_time):
             self.current_time = self.total_time
 
     def reset_playback_state(self):
@@ -874,5 +894,5 @@ class PlayerMonitor(xbmc.Player):
         if not self.video_info:
             return
 
-        self.update_time()
+        self.update_time(from_timer=True)
         self.send_request("interval")
