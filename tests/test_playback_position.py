@@ -193,6 +193,29 @@ class PlaybackPositionTests(unittest.TestCase):
         self.assertEqual(monitor.current_time, 41 * 60)
         self.assertEqual(monitor.total_time, EPISODE_SECONDS)
 
+    def test_a_read_still_running_when_the_next_item_starts_does_not_pin_the_previous_file(self):
+        # A timer tick has read A's file; before it stores the position, B
+        # opens and onAVStarted resets the state (Timer.stop() doesn't wait)
+        playback = FakePlayback(position=EPISODE_SECONDS - 3)
+        monitor = _monitor(playback)
+        read_time = playback.get_time
+
+        def get_time_while_b_opens():
+            position = read_time()
+            monitor.onPlayBackStarted()
+            monitor.reset_playback_state()
+            return position
+
+        monitor.getTime = get_time_while_b_opens
+        monitor.update_time()
+        self.assertIsNone(monitor.playing_file)
+
+        monitor.getTime = read_time
+        playback.file, playback.total, playback.position = "/tv/show/s01e02.mkv", 44 * 60, 60
+        monitor.update_time()
+
+        self.assertEqual((monitor.playing_file, monitor.current_time), ("/tv/show/s01e02.mkv", 60))
+
     def test_end_without_a_known_runtime_leaves_the_prompt_fallback_alone(self):
         playback = FakePlayback()
         playback.playing = False

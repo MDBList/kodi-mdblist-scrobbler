@@ -1,3 +1,4 @@
+import threading
 import time
 import urllib.parse
 
@@ -60,6 +61,11 @@ class PlayerMonitor(xbmc.Player):
         self.playing_file = None
         self.total_time = None
         self.current_time = None
+        # Bumped when an item opens or the state is reset: a position read
+        # begun before (e.g. a timer tick still running after its timer was
+        # stopped) is then dropped, not written over the new item's state
+        self.playback_generation = 0
+        self.position_lock = threading.Lock()
 
         self.video_info = {}
         self.rating_prompt_shown = False
@@ -503,19 +509,30 @@ class PlayerMonitor(xbmc.Player):
         self.interval_timer = None
 
     def update_time(self):
+        with self.position_lock:
+            generation = self.playback_generation
         # Playback can end between the check and the reads (Kodi then raises):
         # keep the last position read rather than fail
         try:
-            if self.isPlaying():
-                playing_file = self.getPlayingFile()
-                if self.is_another_item(playing_file):
-                    return
-                total_time = self.getTotalTime()
-                current_time = self.getTime()
-                self.playing_file = playing_file
-                self.total_time, self.current_time = total_time, current_time
+            if not self.isPlaying():
+                return
+            playing_file = self.getPlayingFile()
+            total_time = self.getTotalTime()
+            current_time = self.getTime()
         except RuntimeError:
-            pass
+            return
+        with self.position_lock:
+            if generation != self.playback_generation or self.is_another_item(playing_file):
+                return
+            self.playing_file = playing_file
+            self.total_time, self.current_time = total_time, current_time
+
+    def new_playback_generation(self):
+        """Drops any position read already under way: Timer.stop() doesn't
+        wait for a tick in progress, which would otherwise finish after the
+        reset and pin playing_file to the previous item."""
+        with self.position_lock:
+            self.playback_generation += 1
 
     def is_another_item(self, playing_file):
         """Whether a position read is from a different item than the one
@@ -538,9 +555,11 @@ class PlayerMonitor(xbmc.Player):
             self.current_time = self.total_time
 
     def reset_playback_state(self):
-        self.playing_file = None
-        self.total_time = None
-        self.current_time = None
+        with self.position_lock:
+            self.playback_generation += 1
+            self.playing_file = None
+            self.total_time = None
+            self.current_time = None
         self.video_info = {}
         self.interval_skip_title = False
         self.rating_prompt_shown = False
@@ -780,6 +799,7 @@ class PlayerMonitor(xbmc.Player):
         # the position, so the previous item keeps its own until onAVStarted
         # finalizes it
         self.stop_interval_timer()
+        self.new_playback_generation()
 
     def onAVStarted(self):
         xbmc.log("MDBList Scrobbler: onAVStarted", level=xbmc.LOGDEBUG)
