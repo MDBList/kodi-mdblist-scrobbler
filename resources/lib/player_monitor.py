@@ -23,6 +23,11 @@ INTERVAL_RATE_LIMIT_PAUSE_SECONDS = 600
 # matter when Kodi dies without sending a stop
 DEFAULT_INTERVAL_MINUTES = 15
 MIN_INTERVAL_MINUTES = 5
+# How often the cached playback position is refreshed while playing -- local
+# only, no request. Kodi can't report the position once playback has stopped
+# or ended, so a stop, an end and the rating prompt all go by this cache; at
+# the interval scrobble's 15 minutes it could be that far behind
+POSITION_REFRESH_SECONDS = 5
 DEFAULT_BASE_URL = "https://api.mdblist.com"
 
 
@@ -32,6 +37,7 @@ class PlayerMonitor(xbmc.Player):
 
         self.settings = None
         self.interval_timer = None
+        self.position_timer = None
         self.interval_paused_until = 0.0
         self.interval_skip_title = False
 
@@ -454,7 +460,17 @@ class PlayerMonitor(xbmc.Player):
         self.interval_timer = timer
         timer.start()
 
+        # Started and stopped with the interval timer, so pause, resume, a new
+        # title and shutdown all handle it too
+        position_timer = Timer(POSITION_REFRESH_SECONDS, self.update_time)
+        self.position_timer = position_timer
+        position_timer.start()
+
     def stop_interval_timer(self):
+        if self.position_timer:
+            self.position_timer.stop()
+            self.position_timer = None
+
         if not self.interval_timer:
             return
 
@@ -462,9 +478,22 @@ class PlayerMonitor(xbmc.Player):
         self.interval_timer = None
 
     def update_time(self):
-        if self.isPlaying():
-            self.total_time = self.getTotalTime()
-            self.current_time = self.getTime()
+        # Playback can end between the check and the reads (Kodi then raises):
+        # keep the last position read rather than fail
+        try:
+            if self.isPlaying():
+                total_time = self.getTotalTime()
+                current_time = self.getTime()
+                self.total_time, self.current_time = total_time, current_time
+        except RuntimeError:
+            pass
+
+    def mark_played_to_end(self):
+        """Playback reached the end: the position is the whole runtime. Kodi
+        can't be asked any more, and the cached one may be from seconds (or,
+        before POSITION_REFRESH_SECONDS, minutes) before the end."""
+        if self.total_time:
+            self.current_time = self.total_time
 
     def reset_playback_state(self):
         self.total_time = None
@@ -748,6 +777,7 @@ class PlayerMonitor(xbmc.Player):
             return
 
         self.update_time()
+        self.mark_played_to_end()
         self.send_request("end")
         self.prompt_for_rating("end")
         self.video_info = {}

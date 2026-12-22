@@ -1,0 +1,137 @@
+"""The cached playback position a stop, an end and the rating prompt go by
+(issue #5): Kodi can't report the position once playback has stopped or
+ended, so the cache has to be fresh, and an end means the whole runtime.
+
+Run from the repo root (kodistubs provides xbmc):
+  uv run python -m unittest tests.test_playback_position
+"""
+import time
+import unittest
+from unittest import mock
+
+from resources.lib import player_monitor
+from resources.lib.player_monitor import PlayerMonitor
+
+EPISODE_SECONDS = 42 * 60
+
+
+class FakePlayback:
+    """Kodi's player for one title: playing until stopped, at a position the
+    test moves; reads after the end raise, as Kodi's do."""
+
+    def __init__(self, total=EPISODE_SECONDS, position=0):
+        self.total = total
+        self.position = position
+        self.playing = True
+
+    def is_playing(self):
+        return self.playing
+
+    def get_time(self):
+        if not self.playing:
+            raise RuntimeError("Kodi is not playing any media file")
+        return self.position
+
+    def get_total_time(self):
+        if not self.playing:
+            raise RuntimeError("Kodi is not playing any media file")
+        return self.total
+
+
+def _monitor(playback, prompt_progress=90):
+    monitor = PlayerMonitor()
+    monitor.isPlaying = playback.is_playing
+    monitor.getTime = playback.get_time
+    monitor.getTotalTime = playback.get_total_time
+    settings = {"rating.prompt.progress": prompt_progress, "interval_minutes": 15}
+    monitor.get_int_setting = lambda setting_id, default=0: settings.get(setting_id, default)
+    monitor.get_bool_setting = lambda setting_id, default=False: setting_id != "rating.prompt.unrated_only"
+    monitor.video_info = {"type": "episode", "id": 7, "title": "Pilot"}
+    return monitor
+
+
+class PlaybackPositionTests(unittest.TestCase):
+    def test_end_counts_the_whole_runtime_however_old_the_cache(self):
+        # Last read at 30 of 42 minutes, then playback ran to the end
+        playback = FakePlayback(position=30 * 60)
+        monitor = _monitor(playback)
+        monitor.update_time()
+        playback.playing = False
+
+        sent = []
+        monitor.send_request = lambda event, use_cached_time=False: sent.append((event, monitor.get_progress_percent()))
+        with mock.patch.object(monitor, "prompt_for_rating") as prompt:
+            monitor.onPlayBackEnded()
+
+        self.assertEqual(sent, [("end", 100.0)])
+        prompt.assert_called_once_with("end")
+
+    def test_rating_prompt_on_end_is_not_held_back_by_a_stale_position(self):
+        playback = FakePlayback(position=30 * 60)
+        monitor = _monitor(playback, prompt_progress=90)
+        monitor.update_time()
+        playback.playing = False
+
+        self.assertFalse(monitor.should_prompt_for_rating("end"))  # 71% before the fix
+        monitor.mark_played_to_end()
+        self.assertTrue(monitor.should_prompt_for_rating("end"))
+
+    def test_position_is_refreshed_locally_while_playing_without_scrobbling(self):
+        playback = FakePlayback(position=60)
+        monitor = _monitor(playback)
+        sent = []
+        monitor.send_request = lambda event, use_cached_time=False: sent.append(event)
+
+        with mock.patch.object(player_monitor, "POSITION_REFRESH_SECONDS", 0.02):
+            monitor.start_interval_timer()
+            try:
+                playback.position = 40 * 60
+                deadline = time.monotonic() + 2
+                while monitor.current_time != 40 * 60 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            finally:
+                monitor.stop_interval_timer()
+
+        self.assertEqual(monitor.current_time, 40 * 60)
+        self.assertEqual(sent, [])  # the network interval is still 15 minutes away
+        self.assertIsNone(monitor.position_timer)
+
+    def test_stop_goes_by_the_last_refreshed_position(self):
+        # Refreshed at 40 of 42 minutes; the user stops there
+        playback = FakePlayback(position=40 * 60)
+        monitor = _monitor(playback)
+        monitor.update_time()
+        playback.playing = False
+
+        sent = []
+        monitor.send_request = lambda event, use_cached_time=False: sent.append((event, monitor.get_progress_percent()))
+        with mock.patch.object(monitor, "prompt_for_rating"):
+            monitor.onPlayBackStopped()
+
+        self.assertEqual(sent, [("stop", 95.24)])
+
+    def test_update_time_keeps_the_last_position_when_playback_ends_mid_read(self):
+        playback = FakePlayback(position=41 * 60)
+        monitor = _monitor(playback)
+        monitor.update_time()
+
+        monitor.isPlaying = lambda: True  # Kodi still said playing...
+        playback.playing = False          # ...but the read raises
+        monitor.update_time()
+
+        self.assertEqual(monitor.current_time, 41 * 60)
+        self.assertEqual(monitor.total_time, EPISODE_SECONDS)
+
+    def test_end_without_a_known_runtime_leaves_the_prompt_fallback_alone(self):
+        playback = FakePlayback()
+        playback.playing = False
+        monitor = _monitor(playback)
+
+        monitor.mark_played_to_end()
+
+        self.assertIsNone(monitor.get_progress_percent())
+        self.assertTrue(monitor.should_prompt_for_rating("end"))  # None counts as 100%
+
+
+if __name__ == "__main__":
+    unittest.main()
