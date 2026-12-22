@@ -29,8 +29,11 @@ MIN_INTERVAL_MINUTES = 5
 # the interval scrobble's 15 minutes it could be that far behind
 POSITION_REFRESH_SECONDS = 5
 # An end within this many refreshes of the last position read counts as
-# played to the end (timer ticks can run late on a busy device)
+# played to the end (timer ticks can run late on a busy device)...
 END_MARGIN_REFRESHES = 6
+# ...or within this share of the runtime, whichever is larger: Kodi can
+# overstate the runtime of a recording or stream without an index
+END_MARGIN_FRACTION = 0.05
 DEFAULT_BASE_URL = "https://api.mdblist.com"
 # Scrobble v2: a start or pause never marks watched; a stop at or past the
 # watched mark records the play at the stop time
@@ -54,6 +57,7 @@ class PlayerMonitor(xbmc.Player):
         self.interval_paused_until = 0.0
         self.interval_skip_title = False
 
+        self.playing_file = None
         self.total_time = None
         self.current_time = None
 
@@ -503,22 +507,23 @@ class PlayerMonitor(xbmc.Player):
         # keep the last position read rather than fail
         try:
             if self.isPlaying():
+                playing_file = self.getPlayingFile()
+                if self.is_another_item(playing_file):
+                    return
                 total_time = self.getTotalTime()
                 current_time = self.getTime()
-                if self.is_another_item(total_time, current_time):
-                    return
+                self.playing_file = playing_file
                 self.total_time, self.current_time = total_time, current_time
         except RuntimeError:
             pass
 
-    def is_another_item(self, total_time, current_time):
+    def is_another_item(self, playing_file):
         """Whether a position read is from a different item than the one
         tracked: Kodi already moved to the next in a playlist, before
-        onAVStarted finalizes this one with its cached position. Its runtime
-        differs and its position is back near the start; a seek back keeps
-        the runtime, and a growing stream's position moves forward."""
-        return bool(self.total_time) and self.current_time is not None \
-            and abs(total_time - self.total_time) > 1 and current_time < self.current_time
+        onAVStarted finalizes this one with its cached position. Told by the
+        file, not the runtime or position: a seek back in a recording whose
+        runtime still grows is the same item."""
+        return bool(self.playing_file) and playing_file != self.playing_file
 
     def mark_played_to_end(self):
         """Playback reached the end: the position is the whole runtime. Kodi
@@ -528,10 +533,12 @@ class PlayerMonitor(xbmc.Player):
         far from the end, and that isn't a watch."""
         if not self.total_time or self.current_time is None:
             return
-        if self.total_time - self.current_time <= END_MARGIN_REFRESHES * POSITION_REFRESH_SECONDS:
+        margin = max(END_MARGIN_REFRESHES * POSITION_REFRESH_SECONDS, self.total_time * END_MARGIN_FRACTION)
+        if self.total_time - self.current_time <= margin:
             self.current_time = self.total_time
 
     def reset_playback_state(self):
+        self.playing_file = None
         self.total_time = None
         self.current_time = None
         self.video_info = {}

@@ -19,9 +19,10 @@ class FakePlayback:
     """Kodi's player for one title: playing until stopped, at a position the
     test moves; reads after the end raise, as Kodi's do."""
 
-    def __init__(self, total=EPISODE_SECONDS, position=0):
+    def __init__(self, total=EPISODE_SECONDS, position=0, file="/tv/show/s01e01.mkv"):
         self.total = total
         self.position = position
+        self.file = file
         self.playing = True
 
     def is_playing(self):
@@ -31,6 +32,11 @@ class FakePlayback:
         if not self.playing:
             raise RuntimeError("Kodi is not playing any media file")
         return self.position
+
+    def get_playing_file(self):
+        if not self.playing:
+            raise RuntimeError("Kodi is not playing any media file")
+        return self.file
 
     def get_total_time(self):
         if not self.playing:
@@ -43,6 +49,7 @@ def _monitor(playback, prompt_progress=90):
     monitor.isPlaying = playback.is_playing
     monitor.getTime = playback.get_time
     monitor.getTotalTime = playback.get_total_time
+    monitor.getPlayingFile = playback.get_playing_file
     settings = {"rating.prompt.progress": prompt_progress, "interval_minutes": 15}
     monitor.get_int_setting = lambda setting_id, default=0: settings.get(setting_id, default)
     monitor.get_bool_setting = lambda setting_id, default=False: setting_id != "rating.prompt.unrated_only"
@@ -94,7 +101,7 @@ class PlaybackPositionTests(unittest.TestCase):
         playback = FakePlayback(position=EPISODE_SECONDS - 3)
         monitor = _monitor(playback)
         monitor.update_time()
-        playback.total, playback.position = 44 * 60, 1
+        playback.file, playback.total, playback.position = "/tv/show/s01e02.mkv", 44 * 60, 1
         monitor.update_time()
 
         self.assertEqual((monitor.total_time, monitor.current_time), (EPISODE_SECONDS, EPISODE_SECONDS - 3))
@@ -107,6 +114,27 @@ class PlaybackPositionTests(unittest.TestCase):
         monitor.update_time()
 
         self.assertEqual(monitor.current_time, 5 * 60)
+
+    def test_seeking_back_in_a_growing_recording_still_refreshes_the_position(self):
+        # An in-progress recording: its runtime has grown since the last read
+        playback = FakePlayback(total=60 * 60, position=50 * 60, file="pvr://recordings/1")
+        monitor = _monitor(playback)
+        monitor.update_time()
+        playback.total, playback.position = 60 * 60 + 5, 10 * 60
+        monitor.update_time()
+
+        self.assertEqual((monitor.total_time, monitor.current_time), (60 * 60 + 5, 10 * 60))
+
+    def test_end_of_a_file_whose_runtime_kodi_overstated_counts_the_whole_runtime(self):
+        # Reported as 62:00, the recording really ends at 61:00
+        playback = FakePlayback(total=62 * 60, position=60 * 60 + 58)
+        monitor = _monitor(playback)
+        monitor.update_time()
+        playback.playing = False
+
+        monitor.mark_played_to_end()
+
+        self.assertEqual(monitor.current_time, 62 * 60)
 
     def test_a_new_item_opening_stops_the_position_refresh(self):
         monitor = _monitor(FakePlayback())
