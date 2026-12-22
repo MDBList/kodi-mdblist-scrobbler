@@ -28,6 +28,9 @@ MIN_INTERVAL_MINUTES = 5
 # or ended, so a stop, an end and the rating prompt all go by this cache; at
 # the interval scrobble's 15 minutes it could be that far behind
 POSITION_REFRESH_SECONDS = 5
+# An end within this many refreshes of the last position read counts as
+# played to the end (timer ticks can run late on a busy device)
+END_MARGIN_REFRESHES = 6
 DEFAULT_BASE_URL = "https://api.mdblist.com"
 # Scrobble v2: a start or pause never marks watched; a stop at or past the
 # watched mark records the play at the stop time
@@ -502,15 +505,30 @@ class PlayerMonitor(xbmc.Player):
             if self.isPlaying():
                 total_time = self.getTotalTime()
                 current_time = self.getTime()
+                if self.is_another_item(total_time, current_time):
+                    return
                 self.total_time, self.current_time = total_time, current_time
         except RuntimeError:
             pass
 
+    def is_another_item(self, total_time, current_time):
+        """Whether a position read is from a different item than the one
+        tracked: Kodi already moved to the next in a playlist, before
+        onAVStarted finalizes this one with its cached position. Its runtime
+        differs and its position is back near the start; a seek back keeps
+        the runtime, and a growing stream's position moves forward."""
+        return bool(self.total_time) and self.current_time is not None \
+            and abs(total_time - self.total_time) > 1 and current_time < self.current_time
+
     def mark_played_to_end(self):
         """Playback reached the end: the position is the whole runtime. Kodi
-        can't be asked any more, and the cached one may be from seconds (or,
-        before POSITION_REFRESH_SECONDS, minutes) before the end."""
-        if self.total_time:
+        can't be asked any more, and the cached one may be from up to
+        POSITION_REFRESH_SECONDS before the end. Only when it was that close,
+        though: a stream that drops or a file cut short also ends playback,
+        far from the end, and that isn't a watch."""
+        if not self.total_time or self.current_time is None:
+            return
+        if self.total_time - self.current_time <= END_MARGIN_REFRESHES * POSITION_REFRESH_SECONDS:
             self.current_time = self.total_time
 
     def reset_playback_state(self):
@@ -749,6 +767,12 @@ class PlayerMonitor(xbmc.Player):
             self.show_message("Saved {}/10 to {}".format(rating, " & ".join(saved)))
         elif self.rating_save_error:
             self.show_message("Could not save rating ({})".format(self.rating_save_error), error=True)
+
+    def onPlayBackStarted(self):
+        # A new item is opening (e.g. the next in a playlist): stop reading
+        # the position, so the previous item keeps its own until onAVStarted
+        # finalizes it
+        self.stop_interval_timer()
 
     def onAVStarted(self):
         xbmc.log("MDBList Scrobbler: onAVStarted", level=xbmc.LOGDEBUG)

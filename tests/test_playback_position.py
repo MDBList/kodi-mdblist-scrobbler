@@ -51,9 +51,9 @@ def _monitor(playback, prompt_progress=90):
 
 
 class PlaybackPositionTests(unittest.TestCase):
-    def test_end_counts_the_whole_runtime_however_old_the_cache(self):
-        # Last read at 30 of 42 minutes, then playback ran to the end
-        playback = FakePlayback(position=30 * 60)
+    def test_end_counts_the_whole_runtime(self):
+        # Last read 20 seconds before the end, then playback ran to the end
+        playback = FakePlayback(position=EPISODE_SECONDS - 20)
         monitor = _monitor(playback)
         monitor.update_time()
         playback.playing = False
@@ -66,15 +66,58 @@ class PlaybackPositionTests(unittest.TestCase):
         self.assertEqual(sent, [("end", 100.0)])
         prompt.assert_called_once_with("end")
 
-    def test_rating_prompt_on_end_is_not_held_back_by_a_stale_position(self):
-        playback = FakePlayback(position=30 * 60)
+    def test_rating_prompt_on_end_is_not_held_back_by_the_last_seconds(self):
+        playback = FakePlayback(position=EPISODE_SECONDS - 20)
+        monitor = _monitor(playback, prompt_progress=100)
+        monitor.update_time()
+        playback.playing = False
+
+        self.assertFalse(monitor.should_prompt_for_rating("end"))  # 99.21%
+        monitor.mark_played_to_end()
+        self.assertTrue(monitor.should_prompt_for_rating("end"))
+
+    def test_end_far_from_the_end_is_not_a_watch(self):
+        # A stream that drops at 40% also ends playback
+        playback = FakePlayback(position=int(EPISODE_SECONDS * 0.4))
         monitor = _monitor(playback, prompt_progress=90)
         monitor.update_time()
         playback.playing = False
 
-        self.assertFalse(monitor.should_prompt_for_rating("end"))  # 71% before the fix
-        monitor.mark_played_to_end()
-        self.assertTrue(monitor.should_prompt_for_rating("end"))
+        sent = []
+        monitor.send_request = lambda event, use_cached_time=False: sent.append((event, monitor.get_progress_percent()))
+        monitor.onPlayBackEnded()
+
+        self.assertEqual(sent, [("end", 40.0)])
+
+    def test_position_of_the_next_playlist_item_is_not_taken_for_this_one(self):
+        # Episode A read near its end; Kodi has already opened episode B
+        playback = FakePlayback(position=EPISODE_SECONDS - 3)
+        monitor = _monitor(playback)
+        monitor.update_time()
+        playback.total, playback.position = 44 * 60, 1
+        monitor.update_time()
+
+        self.assertEqual((monitor.total_time, monitor.current_time), (EPISODE_SECONDS, EPISODE_SECONDS - 3))
+
+    def test_seeking_back_still_refreshes_the_position(self):
+        playback = FakePlayback(position=30 * 60)
+        monitor = _monitor(playback)
+        monitor.update_time()
+        playback.position = 5 * 60
+        monitor.update_time()
+
+        self.assertEqual(monitor.current_time, 5 * 60)
+
+    def test_a_new_item_opening_stops_the_position_refresh(self):
+        monitor = _monitor(FakePlayback())
+        monitor.send_request = lambda event, use_cached_time=False: None
+        monitor.start_interval_timer()
+        self.addCleanup(monitor.stop_interval_timer)  # never leave a timer thread running
+
+        monitor.onPlayBackStarted()
+
+        self.assertIsNone(monitor.position_timer)
+        self.assertIsNone(monitor.interval_timer)
 
     def test_position_is_refreshed_locally_while_playing_without_scrobbling(self):
         playback = FakePlayback(position=60)
