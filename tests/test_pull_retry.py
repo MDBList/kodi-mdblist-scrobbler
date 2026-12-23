@@ -155,10 +155,14 @@ def _ratings_listed(**ratings):
 
 
 class RatingsRetryTests(unittest.TestCase):
-    def _run(self, fn, known, listed, retry=None):
+    def _run(self, fn, known, listed, retry=None, kodi_ratings=None):
+        """kodi_ratings: dbid -> Kodi's current rating (0 if not given)."""
         writes = []
+        kodi_ratings = kodi_ratings or {}
 
         def kodi(method, params=None):
+            if method == "VideoLibrary.GetMovieDetails":
+                return {"moviedetails": {"userrating": kodi_ratings.get(params["movieid"], 0)}}
             writes.append(params)
             return "OK"
 
@@ -180,6 +184,7 @@ class RatingsRetryTests(unittest.TestCase):
 
         _result, writes, _state = self._run(
             lambda: ratings_sync._pull_full(snapshot, SERVER_TIME), known, _ratings_listed(t77=6, t88=7),
+            kodi_ratings={1: 9, 2: 5},
         )
 
         self.assertEqual(writes, [{"userrating": 7, "movieid": 2}])
@@ -200,7 +205,7 @@ class RatingsRetryTests(unittest.TestCase):
 
         applied, writes, state = self._run(
             lambda: ratings_sync._pull_retry(snapshot, {"movie:tmdb:77": {"rating": 8, "kodi_rating": 0}}),
-            {}, _ratings_listed(t77=8, t88=9),
+            {}, _ratings_listed(t77=8, t88=9), kodi_ratings={1: 0, 2: 4},
         )
 
         self.assertEqual(applied, 1)
@@ -208,11 +213,21 @@ class RatingsRetryTests(unittest.TestCase):
         state.add_retry_items.assert_not_called()
         self.assertEqual(list(state.remove_retry_items.call_args.args[1]), ["movie:tmdb:77"])
 
+    def test_pull_keeps_a_rating_changed_in_kodi_during_the_sync(self):
+        # Unrated in the snapshot, rated 6 in Kodi while the pull ran
+        record = _rated(1, 77, 0)
+        _result, writes, state = self._run(
+            lambda: ratings_sync._pull_full(_snapshot(record), SERVER_TIME), {}, _ratings_listed(t77=8),
+            kodi_ratings={1: 6},
+        )
+        self.assertEqual(writes, [])
+        state.add_retry_items.assert_called_once_with(ratings_sync.CATEGORY, {})
+
     def test_retry_skips_an_item_rated_in_kodi_since(self):
         record = _rated(1, 77, 3)
         applied, writes, _state = self._run(
             lambda: ratings_sync._pull_retry(_snapshot(record), {"movie:tmdb:77": {"rating": 8, "kodi_rating": 0}}),
-            {}, _ratings_listed(t77=8),
+            {}, _ratings_listed(t77=8), kodi_ratings={1: 3},
         )
         self.assertEqual(applied, 0)
         self.assertEqual(writes, [])

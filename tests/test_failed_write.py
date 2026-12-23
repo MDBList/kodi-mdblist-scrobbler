@@ -87,7 +87,13 @@ class FailedWriteTests(unittest.TestCase):
     def test_incremental_ratings_pull_that_saves_everything_keeps_nothing(self):
         record = self._movie_snapshot()
         entry = {"category": ratings_sync.JOURNAL_CATEGORY, "item_type": "movie", "ids": {"tmdb": 77}, "rating": 8}
-        with mock.patch.object(ratings_sync, "jsonrpc_request", return_value="OK"), \
+
+        def kodi(method, params=None):
+            if method == "VideoLibrary.GetMovieDetails":
+                return {"moviedetails": {"userrating": 0}}
+            return "OK"
+
+        with mock.patch.object(ratings_sync, "jsonrpc_request", kodi), \
                 mock.patch.object(ratings_sync.library_snapshot, "find_movie_match", return_value=record), \
                 mock.patch.object(ratings_sync, "sync_state") as state:
             state.get_known_items.return_value = {}

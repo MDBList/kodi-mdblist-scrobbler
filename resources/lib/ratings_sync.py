@@ -108,6 +108,22 @@ def push_single(record):
 # sent yet -- the activity check and the pulls after a scan or at start pull
 # without pushing first -- and the next push sends it. Local wins.
 
+def _read_rating(record):
+    """The item's current rating in Kodi, or None if Kodi no longer has it.
+    Raises JSONRPCError if the query itself fails."""
+    if record["dbtype"] == "movie":
+        details = jsonrpc_request(
+            "VideoLibrary.GetMovieDetails", {"movieid": record["dbid"], "properties": ["userrating"]},
+        ).get("moviedetails")
+    else:
+        details = jsonrpc_request(
+            "VideoLibrary.GetEpisodeDetails", {"episodeid": record["dbid"], "properties": ["userrating"]},
+        ).get("episodedetails")
+    if not details:
+        return None
+    return details.get("userrating") or 0
+
+
 def _set_rating(record, rating):
     """Returns whether Kodi saved it -- one item Kodi refuses is logged and
     skipped, not left to fail the whole sync."""
@@ -191,6 +207,27 @@ def _apply_rating(match, rating, changes):
     if _changed_locally(match, changes):
         xbmc.log(
             "MDBList Sync: ratings pull skipped {} '{}' - rated in Kodi since the last sync, sent on the next one".format(
+                match["dbtype"], match.get("title")),
+            level=xbmc.LOGDEBUG,
+        )
+        return False
+    try:
+        current = _read_rating(match)
+    except JSONRPCError:
+        # Same as a refused write: retried alone by the next pull
+        current = match["userrating"]
+    if current is None:
+        xbmc.log(
+            "MDBList Sync: ratings pull skipped {} '{}' - no longer in the library".format(match["dbtype"], match.get("title")),
+            level=xbmc.LOGDEBUG,
+        )
+        return False
+    if current != match["userrating"]:
+        # Rated in Kodi after the snapshot, during this sync: newer, so it
+        # wins, and the next push sends it. Narrows the window to this read
+        # and the write below; doesn't close it.
+        xbmc.log(
+            "MDBList Sync: ratings pull skipped {} '{}' - rated in Kodi during this sync, sent on the next one".format(
                 match["dbtype"], match.get("title")),
             level=xbmc.LOGDEBUG,
         )
