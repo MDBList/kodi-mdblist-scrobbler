@@ -142,6 +142,7 @@ All three are configured under **Settings > Sync**, and are off by default:
 - An item Kodi refuses a watched or rating change for (e.g. removed from the library mid-sync) is skipped with a warning in the log, and the rest of the sync carries on. The next sync tries that item once more, on its own (for watched status, the daily one or "Sync now"), unless you've changed it in Kodi since -- that change is sent to MDBList instead. If Kodi refuses it again, it stays out of sync until it's changed again.
 - A full reconciliation unwatches in Kodi only titles MDBList's watched list doesn't have. It leaves alone titles MDBList couldn't identify when they were sent (recorded from 1.3.19 on), and a second library entry of a listed title.
 - A change you make in Kodi while a sync is running isn't overwritten by what that sync pulls from MDBList: it's sent to MDBList on the next sync.
+- Starting a watched title again and stopping partway leaves it as MDBList has it: the rewatch is sent when you finish it.
 - Collection/library sync has no pull direction: MDBList reflects what's in your Kodi library, not the other way around, since Kodi can't materialize a file it doesn't have.
 
 ### Conflict resolution
