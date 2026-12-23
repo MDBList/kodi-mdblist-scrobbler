@@ -113,6 +113,29 @@ def remove_retry_items(category: str, keys):
     _update(mutate)
 
 
+def get_unmatched(category: str):
+    """Keys of items MDBList answered not_found for when they were pushed: it
+    can't list them, so their absence from its list says nothing."""
+    with _lock:
+        keys = _load().get(category, {}).get("unmatched")
+        return set(keys) if isinstance(keys, list) else set()
+
+
+def update_unmatched(category: str, added=(), removed=()):
+    added, removed = set(added), set(removed)
+    if not added and not removed:
+        return
+
+    def mutate(data):
+        bucket = data.setdefault(category, {})
+        keys = (set(bucket.get("unmatched") or []) | added) - removed
+        if keys:
+            bucket["unmatched"] = sorted(keys)
+        else:
+            bucket.pop("unmatched", None)
+    _update(mutate)
+
+
 def get_known_items(category: str):
     """Returns {key: identity_dict} for the last-pushed state of a category.
     Storing the identity (not just the key) means a removal payload can still

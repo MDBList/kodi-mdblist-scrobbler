@@ -61,7 +61,9 @@ def _canonical_key_of(item):
     return library_snapshot.canonical_episode_key(item.get("show_ids") or {}, item.get("season"), item.get("episode"))
 
 
-def _persist_pushed_chunk(category, chunk):
+def _persist_pushed_chunk(category, chunk, response=None):
+    """response: MDBList's reply, when the category tracks the items it
+    couldn't identify (see push_items' track_unmatched); None otherwise."""
     upserts = {}
     for item in chunk:
         key = _canonical_key_of(item)
@@ -69,6 +71,10 @@ def _persist_pushed_chunk(category, chunk):
             upserts[key] = item
     if upserts:
         sync_state.merge_known_items(category, upserts)
+    if response is not None and upserts:
+        # Recorded as pushed either way, so it isn't re-sent every sync
+        unmatched = _not_found_keys(response, chunk)
+        sync_state.update_unmatched(category, added=unmatched, removed=set(upserts) - unmatched)
 
 
 def _persist_removed_chunk(category, chunk):
@@ -77,7 +83,45 @@ def _persist_removed_chunk(category, chunk):
         sync_state.merge_known_items(category, {}, removed_keys)
 
 
-def push_items(category, endpoint, field_name, items, extra_fields=None):
+def _ids_overlap(ids, other):
+    other = other or {}
+    return any(
+        value not in (None, "") and provider in other and str(value) == str(other[provider])
+        for provider, value in (ids or {}).items()
+    )
+
+
+def _not_found_keys(response, batch):
+    """Keys of the batch's items MDBList's reply lists as not_found."""
+    not_found = response.get("not_found") if isinstance(response, dict) else None
+    if not isinstance(not_found, dict):
+        return set()
+    keys = set()
+    for item in batch:
+        if item["type"] == "movie":
+            hit = any(_ids_overlap(item["ids"], entry.get("ids")) for entry in not_found.get("movies") or ())
+        else:
+            show_ids, season, episode = item["show_ids"], str(item["season"]), str(item["episode"])
+            hit = (
+                any(_ids_overlap(show_ids, entry.get("ids")) for entry in not_found.get("shows") or ())
+                or any(
+                    _ids_overlap(show_ids, (entry.get("show") or {}).get("ids")) and str(entry.get("number")) == season
+                    for entry in not_found.get("seasons") or ()
+                )
+                or any(
+                    _ids_overlap(show_ids, (entry.get("show") or {}).get("ids"))
+                    and str(entry.get("season")) == season and str(entry.get("number")) == episode
+                    for entry in not_found.get("episodes") or ()
+                )
+            )
+        if hit:
+            key = _canonical_key_of(item)
+            if key:
+                keys.add(key)
+    return keys
+
+
+def push_items(category, endpoint, field_name, items, extra_fields=None, track_unmatched=False):
     """Shared push body for watched_sync/ratings_sync/collection_sync's
     _push_add: split by type, set `field_name` (watched_at/rating/
     collected_at) on each, chunk, POST to `endpoint`. The three call sites
@@ -96,14 +140,14 @@ def push_items(category, endpoint, field_name, items, extra_fields=None):
     movie_items = [item for item in items if item["type"] == "movie"]
     for batch in chunked(movie_items, BATCH_SIZE):
         payload = [dict({"ids": item["ids"]}, **fields(item)) for item in batch]
-        mdblist_api.push_sync_items(endpoint, {"movies": payload})
-        _persist_pushed_chunk(category, batch)
+        response = mdblist_api.push_sync_items(endpoint, {"movies": payload})
+        _persist_pushed_chunk(category, batch, response if track_unmatched else None)
 
     episode_items = [item for item in items if item["type"] == "episode"]
     for batch in chunked(episode_items, BATCH_SIZE):
         entries = [(item["show_ids"], item["season"], item["episode"], _episode_extra(item, fields(item))) for item in batch]
-        mdblist_api.push_sync_items(endpoint, {"shows": build_shows_payload(entries)})
-        _persist_pushed_chunk(category, batch)
+        response = mdblist_api.push_sync_items(endpoint, {"shows": build_shows_payload(entries)})
+        _persist_pushed_chunk(category, batch, response if track_unmatched else None)
 
 
 def push_items_remove(category, endpoint, items):

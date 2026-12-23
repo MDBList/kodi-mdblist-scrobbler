@@ -66,7 +66,9 @@ def _current_watched_items(snapshot):
 
 
 def _push_add(items):
-    sync_payload.push_items(CATEGORY, "/sync/watched", "watched_at", items)
+    # Tracks what MDBList couldn't identify: a full pull mustn't take its
+    # absence from MDBList's list for an unwatch
+    sync_payload.push_items(CATEGORY, "/sync/watched", "watched_at", items, track_unmatched=True)
 
 
 def _push_remove(items):
@@ -487,10 +489,13 @@ def _pull_full_apply(snapshot, server_time, trusted, seed, changes):
     # A title in the library twice (e.g. one entry with only a TMDb id, one
     # with only an IMDb id) is matched to just one of them above: any of its
     # ids on the list counts it as listed, so the other isn't unwatched.
+    # A title MDBList answered not_found for when it was pushed isn't on the
+    # list because MDBList can't list it, not because it was unwatched.
+    unmatched = sync_state.get_unmatched(CATEGORY)
     candidate_removals = [
         (record, key) for record, key in locally_watched
         if key not in matched_keys and not _listed_remotely(record, remote_ids)
-        and episodes_per_file.get(record.get("file"), 0) <= 1
+        and key not in unmatched and episodes_per_file.get(record.get("file"), 0) <= 1
     ]
     remote_count = len(data.get("movies", [])) + len(data.get("episodes", []))
     hold_removals = bool(candidate_removals) and _should_hold_pull_removals(
