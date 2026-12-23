@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.19] - 2026-12-23
+
+* Fixed one watched or rating change Kodi refused making the next sync re-check everything, which could unwatch titles MDBList doesn't list and undo rating changes not sent to MDBList yet. Only that item is tried again now.
+* A rating you change in Kodi is no longer overwritten by MDBList's before it's sent, including one changed while a sync runs. It's sent on the next sync.
+* A full sync (for example after Kodi was off for over a month) no longer unwatches titles MDBList couldn't identify, or a second copy of a title in your library.
+* Fixed a finished playlist item being sent with the next item's position when Kodi had already started it, which could lose that item's watch.
+* The login QR code is now drawn by Kodi itself instead of an online QR service, and is kept in the add-on's own folder.
+* Errors in the log no longer include request addresses, which could contain your API key or login code.
+
 ## [1.3.18] - 2026-12-23
 
 * Fixed the rating prompt and the stop/end scrobble going by a playback position up to 15 minutes old. The position is now refreshed every few seconds, and playback that reaches the end counts as the whole runtime (#5). A stream that drops early isn't counted as watched to the end.

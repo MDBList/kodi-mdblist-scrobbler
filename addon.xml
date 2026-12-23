@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="service.mdblist-scrobbler" name="MDBList" version="1.3.18" provider-name="MDBList">
+<addon id="service.mdblist-scrobbler" name="MDBList" version="1.3.19" provider-name="MDBList">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.requests" version="2.22.0"/>
@@ -23,6 +23,13 @@
         <license>MIT</license>
         <summary lang="en_GB">MDBList Scrobbler &amp; Sync</summary>
         <description lang="en_GB">Track watched TV shows and movies with MDBList scrobble endpoints, and two-way sync watched status, ratings, and library/collection with MDBList</description>
+        <news>v1.3.19
+- Fixed one watched or rating change Kodi refused making the next sync re-check everything, which could unwatch titles MDBList doesn't list and undo rating changes not sent to MDBList yet. Only that item is tried again now.
+- A rating you change in Kodi is no longer overwritten by MDBList's before it's sent, including one changed while a sync runs. It's sent on the next sync.
+- A full sync (for example after Kodi was off for over a month) no longer unwatches titles MDBList couldn't identify, or a second copy of a title in your library.
+- Fixed a finished playlist item being sent with the next item's position when Kodi had already started it, which could lose that item's watch.
+- The login QR code is now drawn by Kodi itself instead of an online QR service, and is kept in the add-on's own folder.
+- Errors in the log no longer include request addresses, which could contain your API key or login code.</news>
         <website>https://mdblist.com</website>
         <source>https://github.com/MDBList/kodi-mdblist-scrobbler</source>
         <assets>

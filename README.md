@@ -88,7 +88,7 @@ The following examples provide the usual structure which will be used for sendin
   },
   "progress": 0.0,
   "app_name": "Kodi (MDBList add-on)",
-  "app_version": "1.3.18"
+  "app_version": "1.3.19"
 }
 ```
 
@@ -109,7 +109,7 @@ The following examples provide the usual structure which will be used for sendin
   },
   "progress": 0.0,
   "app_name": "Kodi (MDBList add-on)",
-  "app_version": "1.3.18"
+  "app_version": "1.3.19"
 }
 ```
 
@@ -139,14 +139,15 @@ All three are configured under **Settings > Sync**, and are off by default:
 
 - A lightweight check against MDBList's activity feed runs every 10 minutes; if watched status or ratings actually changed remotely, the affected item(s) are pulled and applied to the Kodi library.
 - A full reconciliation additionally runs once a day, on library scan, and on manual "Sync now" -- this also catches anything the incremental checks might have missed (e.g. the addon was offline when a change happened).
-- An item Kodi refuses a watched or rating change for (e.g. removed from the library mid-sync) is skipped with a warning in the log, and the rest of the sync carries on. The next full reconciliation (the daily one, or "Sync now") tries it once more; if Kodi refuses it again, it stays out of sync until it's changed again.
+- An item Kodi refuses a watched or rating change for (e.g. removed from the library mid-sync) is skipped with a warning in the log, and the rest of the sync carries on. The next sync tries that item once more, on its own (for watched status, the daily one or "Sync now"); if Kodi refuses it again, it stays out of sync until it's changed again.
+- A full reconciliation unwatches in Kodi only titles MDBList's watched list doesn't have. It leaves alone titles MDBList couldn't identify when they were sent (recorded from 1.3.19 on), and a second library entry of a listed title.
 - A change you make in Kodi while a sync is running isn't overwritten by what that sync pulls from MDBList: it's sent to MDBList on the next sync.
 - Collection/library sync has no pull direction: MDBList reflects what's in your Kodi library, not the other way around, since Kodi can't materialize a file it doesn't have.
 
 ### Conflict resolution
 
 - **Watched status**: last-write-wins, comparing Kodi's local watch timestamp against MDBList's remote timestamp (both normalized to UTC).
-- **Ratings**: Kodi has no "rated at" timestamp to compare against, so local changes are pushed immediately and any remote change picked up by the periodic checks is treated as authoritative for that item from then on.
+- **Ratings**: Kodi has no "rated at" timestamp to compare against, so a rating changed in Kodi that hasn't been sent yet wins: a pull leaves it alone and the next push sends it. Otherwise a remote change picked up by the periodic checks is applied.
 
 ## Rating prompt
 
