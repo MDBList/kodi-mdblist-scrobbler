@@ -1,6 +1,7 @@
 import json
 import os
 import threading
+import time
 
 import xbmcaddon
 import xbmcvfs
@@ -18,13 +19,51 @@ def _state_path():
     return os.path.join(profile, "sync_state.json")
 
 
+# How many times a read that fails (not for a missing file) is tried
+_READ_ATTEMPTS = 3
+_READ_RETRY_SECONDS = 0.2
+
+
+class SyncStateUnreadable(Exception):
+    """The state file is there but couldn't be read. Starting over from an
+    empty state instead would be written over the real one by the next
+    change, losing what was synced: an unwatch or un-rate not sent yet would
+    then come back from MDBList."""
+
+
 def _load():
-    try:
-        with open(_state_path(), "r") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
+    path = _state_path()
+    for attempt in range(1, _READ_ATTEMPTS + 1):
+        try:
+            with open(path, "r") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            # No file yet: the first sync
+            return {}
+        except ValueError:
+            # Not state at all (json's decode error is a ValueError): kept
+            # aside for a look, and the next sync starts over from MDBList
+            _move_aside(path)
+            return {}
+        except OSError as exception:
+            # E.g. briefly locked by a backup or virus scan: tried again
+            if attempt == _READ_ATTEMPTS:
+                raise SyncStateUnreadable("Couldn't read {}: {}".format(path, exception)) from exception
+            time.sleep(_READ_RETRY_SECONDS)
+            continue
+        if isinstance(data, dict):
+            return data
+        _move_aside(path)
         return {}
+    return {}
+
+
+def _move_aside(path):
+    try:
+        os.replace(path, "{}.corrupt-{}".format(path, time.strftime("%Y%m%d%H%M%S", time.gmtime())))
+    except OSError:
+        # Best effort: it holds nothing usable either way
+        pass
 
 
 def _write(data):

@@ -191,7 +191,7 @@ def run(notify=False, allow_remove=False):
 
             if collection_enabled:
                 summary["collection_push"] = collection_sync.push(snapshot, allow_remove=allow_remove)
-        except (MDBListApiError, JSONRPCError) as exception:
+        except (MDBListApiError, JSONRPCError, sync_state.SyncStateUnreadable) as exception:
             xbmc.log("MDBList Sync: run failed - {}".format(exception), level=xbmc.LOGERROR)
             if notify:
                 _notify("Sync failed: {}".format(str(exception)[:60]), error=True)
@@ -264,7 +264,7 @@ def check_activity(notify=False):
                 summary["watched_pull"] = watched_sync.pull(snapshot, server_time, trusted=False)
             if ratings_changed:
                 summary["ratings_pull"] = ratings_sync.pull(snapshot, server_time)
-        except (MDBListApiError, JSONRPCError) as exception:
+        except (MDBListApiError, JSONRPCError, sync_state.SyncStateUnreadable) as exception:
             xbmc.log("MDBList Sync: activity-triggered pull failed - {}".format(exception), level=xbmc.LOGERROR)
             if notify:
                 _notify("Sync failed: {}".format(str(exception)[:60]), error=True)
@@ -306,7 +306,7 @@ def check_ratings_local(notify=False):
             # snapshot, not the deliberate reconciliation backstop -- it must
             # never remove, only push new/changed ratings.
             result = ratings_sync.push(snapshot, allow_remove=False)
-        except (MDBListApiError, JSONRPCError) as exception:
+        except (MDBListApiError, JSONRPCError, sync_state.SyncStateUnreadable) as exception:
             xbmc.log("MDBList Sync: local ratings push failed - {}".format(exception), level=xbmc.LOGERROR)
             if notify:
                 _notify("Sync failed: {}".format(str(exception)[:60]), error=True)

@@ -1,7 +1,7 @@
 import xbmc
 import xbmcaddon
 
-from resources.lib import library_snapshot, ratings_sync, sync_orchestrator, watched_sync
+from resources.lib import library_snapshot, ratings_sync, sync_orchestrator, sync_state, watched_sync
 from resources.lib.mdblist_api import MDBListApiError
 from resources.lib.utils import fix_unique_ids, jsonrpc_request
 
@@ -92,3 +92,6 @@ def handle_library_update(dbtype, dbid):
                 ratings_sync.push_single(record)
         except MDBListApiError as exception:
             xbmc.log("MDBList Sync: live push failed - {}".format(exception), level=xbmc.LOGDEBUG)
+        except sync_state.SyncStateUnreadable as exception:
+            # The next full sync sends this change
+            xbmc.log("MDBList Sync: live push failed - {}".format(exception), level=xbmc.LOGWARNING)
