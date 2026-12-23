@@ -75,7 +75,7 @@ class MultiEpisodeFileTests(unittest.TestCase):
         self.assertFalse(applied18)
         self.assertEqual(len(kodi.writes), 1)
         self.assertIn(key18, changes["upserts"])
-        self.assertFalse(changes["remote_watch_skipped"])
+        self.assertFalse(changes["retry"])
 
     def test_unwatching_one_episode_of_a_file_records_the_next_as_unwatched(self):
         e17, e18 = _episode(1, 17), _episode(2, 18)

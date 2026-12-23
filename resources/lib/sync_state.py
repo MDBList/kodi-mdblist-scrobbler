@@ -79,6 +79,40 @@ def set_full_reconcile_pending(category: str, pending: bool):
     _update(mutate)
 
 
+def get_retry_items(category: str):
+    """Returns {key: details} for items a pull couldn't apply (Kodi refused
+    the write, or it was skipped for a local change) and that the next pull
+    retries on their own -- not a full pull, which would touch every item."""
+    with _lock:
+        items = _load().get(category, {}).get("retry_items")
+        return items if isinstance(items, dict) else {}
+
+
+def add_retry_items(category: str, items: dict):
+    if not items:
+        return
+
+    def mutate(data):
+        data.setdefault(category, {}).setdefault("retry_items", {}).update(items)
+    _update(mutate)
+
+
+def remove_retry_items(category: str, keys):
+    """Removes just the keys a retry handled, so an item added meanwhile stays."""
+    keys = list(keys)
+    if not keys:
+        return
+
+    def mutate(data):
+        bucket = data.get(category, {}).get("retry_items")
+        if isinstance(bucket, dict):
+            for key in keys:
+                bucket.pop(key, None)
+            if not bucket:
+                data[category].pop("retry_items", None)
+    _update(mutate)
+
+
 def get_known_items(category: str):
     """Returns {key: identity_dict} for the last-pushed state of a category.
     Storing the identity (not just the key) means a removal payload can still

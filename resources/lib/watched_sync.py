@@ -194,13 +194,13 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
         # the synced state too, so the next sync's push diff sends it -- a
         # watch or a new lastplayed (the diff compares dates), or an unwatch.
         # The one change no push carries is a remote watch skipped for an item
-        # still unwatched here, whose lastplayed only moved: that is noted in
-        # changes, and a full pull on the next trusted run decides it again,
-        # where a playcount of 0 lets the remote watch apply. A full pull
-        # would get the others wrong -- a remote unwatch comes back dated by
-        # the server, newer than the local play -- and so would deciding again
-        # on the fresh state here: an older remote watch would undo an
-        # unwatch, which carries no timestamp to win with.
+        # still unwatched here, whose lastplayed only moved: that item is noted
+        # in changes, and the next trusted run retries it alone (see
+        # _pull_retry), where a playcount of 0 lets the remote watch apply.
+        # Retrying would get the others wrong -- a remote unwatch comes back
+        # dated by the server, newer than the local play -- and so would
+        # deciding again on the fresh state here: an older remote watch would
+        # undo an unwatch, which carries no timestamp to win with.
         # Narrows the window to this read and the write below; doesn't close it.
         current = _read_watch_state(record)
         if current is None:
@@ -212,8 +212,8 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
                 level=xbmc.LOGDEBUG,
             )
             still_unwatched = playcount > 0 and not record["playcount"] and not current[0]
-            if changes is not None and still_unwatched:
-                changes["remote_watch_skipped"] = True
+            if still_unwatched:
+                _note_retry(changes, record, unwatch=False, reason="skipped")
             return False
         if record["dbtype"] == "movie":
             jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
@@ -225,11 +225,21 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
                 _describe(record), record["dbid"], exception),
             level=xbmc.LOGWARNING,
         )
-        # The cursor moves on: a full pull on the next trusted run retries it
-        if changes is not None:
-            changes["save_refused"] = True
+        # The cursor moves on: the next trusted run retries this item alone
+        _note_retry(changes, record, unwatch=playcount == 0, reason="refused")
         return False
     return True
+
+
+def _note_retry(changes, record, unwatch, reason):
+    """Notes an item this pull couldn't apply, for the next trusted run to
+    retry on its own (see _pull_retry). unwatch: the change was an unwatch,
+    which the retry applies when MDBList's list no longer has the item."""
+    if changes is None:
+        return
+    key = _canonical_key(record)
+    if key:
+        changes["retry"][key] = {"unwatch": unwatch, "reason": reason}
 
 
 def _lastplayed_after_write(record):
@@ -244,10 +254,11 @@ def _lastplayed_after_write(record):
 
 def _new_pull_changes():
     """Known-items changes from one pull run: what it made watched (upserts)
-    and unwatched (removed) in Kodi -- see _record_pulled -- and what it left
-    for a full pull on the next trusted run: a write Kodi refused, or a remote
-    watch skipped for an item still unwatched (see _set_watched)."""
-    return {"upserts": {}, "removed": set(), "save_refused": False, "remote_watch_skipped": False}
+    and unwatched (removed) in Kodi -- see _record_pulled -- and the items it
+    left for the next trusted run to retry (retry, by key): a write Kodi
+    refused, or a remote watch skipped for an item still unwatched (see
+    _set_watched)."""
+    return {"upserts": {}, "removed": set(), "retry": {}}
 
 
 def _record_pulled(changes, record, watched, lastplayed=None):
@@ -302,8 +313,8 @@ def _apply_watched(record, status, remote_at, changes=None):
         if local_ts and remote_ts and local_ts > remote_ts:
             return False
         # A write Kodi refused (logged) leaves both sides as they were: not
-        # recorded as synced, so nothing is pushed back; a full pull retries it
-        # (an incremental one has moved past it)
+        # recorded as synced, so nothing is pushed back; the next trusted run
+        # retries it (an incremental pull has moved past it)
         if not _set_watched(record, playcount=0, changes=changes):
             return False
         # Keep the snapshot current, so a later entry for this item in the
@@ -509,10 +520,10 @@ def _pull_full_apply(snapshot, server_time, trusted, seed, changes):
     # redo this full reconcile.
     #
     # Set before the cursor moves, so an interrupted run can't leave the
-    # cursor past what still needs deciding. A write refused here, in a full
-    # pull, isn't flagged again: it was the retry, and one item Kodi always
-    # refuses would otherwise make every trusted run a full pull.
-    sync_state.set_full_reconcile_pending(CATEGORY, hold_removals or changes["remote_watch_skipped"])
+    # cursor past what still needs deciding. Only held removals need another
+    # full pull; an item this pull couldn't apply is retried alone.
+    sync_state.add_retry_items(CATEGORY, changes["retry"])
+    sync_state.set_full_reconcile_pending(CATEGORY, hold_removals)
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
 
     if hold_removals:
@@ -613,14 +624,76 @@ def _pull_incremental_apply(snapshot, entries, server_time, changes):
         )
 
     _persist_pull_changes(changes)
-    if changes["save_refused"] or changes["remote_watch_skipped"]:
-        # The cursor moves past entries left unapplied (a refused write, or a
-        # remote watch no push makes up for): a full pull on the next trusted
-        # run decides them again. Set first, so an interrupted run can't move
-        # the cursor without it.
-        sync_state.set_full_reconcile_pending(CATEGORY, True)
+    # The cursor moves past entries left unapplied (a refused write, or a
+    # remote watch no push makes up for): the next trusted run retries just
+    # those items. Stored first, so an interrupted run can't move the cursor
+    # without them.
+    sync_state.add_retry_items(CATEGORY, changes["retry"])
     sync_state.set_synced_at(CATEGORY, server_time or _now_iso())
     return {"pulled_applied": applied, "mode": "incremental"}
+
+
+def _records_by_key(snapshot):
+    records = {}
+    for record in library_snapshot.iter_movies(snapshot):
+        key = _canonical_key(record)
+        if key:
+            records[key] = record
+    for record in library_snapshot.iter_episodes(snapshot):
+        key = _canonical_key(record)
+        if key:
+            records[key] = record
+    return records
+
+
+def _pull_retry(snapshot, server_time, retry):
+    """Retries the items an earlier pull couldn't apply, and only them: reads
+    MDBList's watched list and applies the entries that match one, plus an
+    unwatch for an item whose unwatch was refused and that the list no longer
+    has. No other item is touched. A second refusal isn't kept: one item Kodi
+    always refuses would otherwise be fetched for on every trusted run.
+    Returns how many changes it applied."""
+    data = mdblist_api.fetch_sync_items("/sync/watched", extended=None)
+    changes = _new_pull_changes()
+    applied = 0
+    listed = set()
+    try:
+        for entry in data.get("movies", []):
+            ids = (entry.get("movie") or {}).get("ids") or {}
+            match = library_snapshot.find_movie_match(snapshot, ids) if ids else None
+            key = _canonical_key(match) if match else None
+            if key in retry:
+                listed.add(key)
+                if _apply_watched(match, "active", entry.get("last_watched_at"), changes):
+                    applied += 1
+
+        for entry in data.get("episodes", []):
+            episode = entry.get("episode") or {}
+            show_ids = (episode.get("show") or {}).get("ids") or {}
+            match = library_snapshot.find_episode_match(
+                snapshot, show_ids, episode.get("season"), episode.get("number"), episode.get("ids"),
+            ) if show_ids else None
+            key = _canonical_key(match) if match else None
+            if key in retry:
+                listed.add(key)
+                if _apply_watched(match, "active", entry.get("last_watched_at"), changes):
+                    _copy_to_file_siblings(snapshot, match)
+                    applied += 1
+
+        records = _records_by_key(snapshot)
+        for key, item in retry.items():
+            record = records.get(key)
+            if not item.get("unwatch") or key in listed or not record:
+                continue
+            if _apply_watched(record, "removed", server_time or _now_iso(), changes):
+                if record["dbtype"] == "episode":
+                    _copy_to_file_siblings(snapshot, record)
+                applied += 1
+    finally:
+        _persist_pull_changes(changes)
+    sync_state.remove_retry_items(CATEGORY, retry.keys())
+    xbmc.log("MDBList Sync: watched pull retried {} items, applied {}".format(len(retry), applied), level=xbmc.LOGDEBUG)
+    return applied
 
 
 def pull(snapshot, server_time, trusted=False, seed=False):
@@ -653,26 +726,34 @@ def pull(snapshot, server_time, trusted=False, seed=False):
         xbmc.log("MDBList Sync: watched pull has no cursor - running full pull", level=xbmc.LOGDEBUG)
         return _pull_full(snapshot, server_time, seed=True)
 
+    retried = 0
+    retry = sync_state.get_retry_items(CATEGORY) if trusted else {}
+    if retry:
+        retried = _pull_retry(snapshot, server_time, retry)
+
     if trusted and sync_state.get_full_reconcile_pending(CATEGORY):
         xbmc.log(
-            "MDBList Sync: watched pull has held removals or skipped changes from an earlier run - running full pull",
+            "MDBList Sync: watched pull has held removals from an earlier run - running full pull",
             level=xbmc.LOGDEBUG,
         )
-        return _pull_full(snapshot, server_time, trusted)
-
-    journal = mdblist_api.fetch_journal(since=since)
-    if journal.get("requires_full_sync"):
-        xbmc.log(
-            "MDBList Sync: watched pull cursor {} is outside journal retention - running full pull".format(since),
-            level=xbmc.LOGDEBUG,
-        )
-        return _pull_full(snapshot, server_time, trusted)
-
-    entries = journal.get("entries", [])
-    xbmc.log(
-        "MDBList Sync: watched pull cursor {} - running incremental pull ({} journal entries)".format(
-            since, len(entries)
-        ),
-        level=xbmc.LOGDEBUG,
-    )
-    return _pull_incremental(snapshot, entries, server_time)
+        result = _pull_full(snapshot, server_time, trusted)
+    else:
+        journal = mdblist_api.fetch_journal(since=since)
+        if journal.get("requires_full_sync"):
+            xbmc.log(
+                "MDBList Sync: watched pull cursor {} is outside journal retention - running full pull".format(since),
+                level=xbmc.LOGDEBUG,
+            )
+            result = _pull_full(snapshot, server_time, trusted)
+        else:
+            entries = journal.get("entries", [])
+            xbmc.log(
+                "MDBList Sync: watched pull cursor {} - running incremental pull ({} journal entries)".format(
+                    since, len(entries)
+                ),
+                level=xbmc.LOGDEBUG,
+            )
+            result = _pull_incremental(snapshot, entries, server_time)
+    if retried:
+        result["pulled_applied"] = result.get("pulled_applied", 0) + retried
+    return result
