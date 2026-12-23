@@ -22,6 +22,9 @@ def _movie_item(movie):
 def _episode_item(episode):
     return {
         "type": "episode", "show_ids": episode["show_ids"],
+        # Sent as the nested episode's "ids", so MDBList rates the episode
+        # with that id even where the library numbers it differently from TMDb
+        "episode_ids": episode.get("episode_ids") or {},
         "season": episode["season"], "episode": episode["episode"],
         "rating": episode["userrating"],
     }

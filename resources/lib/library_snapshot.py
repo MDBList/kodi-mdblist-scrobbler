@@ -165,7 +165,7 @@ def build_snapshot(include_media=False):
 
 
 MOVIE_RATING_PROPERTIES = ["uniqueid", "userrating"]
-EPISODE_RATING_PROPERTIES = ["season", "episode", "tvshowid", "userrating"]
+EPISODE_RATING_PROPERTIES = ["season", "episode", "tvshowid", "uniqueid", "userrating"]
 
 
 def build_ratings_snapshot():
@@ -206,6 +206,7 @@ def build_ratings_snapshot():
             "dbtype": "episode",
             "dbid": episode.get("episodeid"),
             "show_ids": show_ids,
+            "episode_ids": fix_unique_ids(episode.get("uniqueid", {}), "episode"),
             "season": season,
             "episode": episode_number,
             "userrating": episode.get("userrating") or 0,
