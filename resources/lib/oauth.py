@@ -12,6 +12,7 @@ import xbmcvfs
 import xbmcgui
 
 from resources.lib import sync_state
+from resources.lib.utils import request_error
 
 MDBLIST_CLIENT_ID = "Jfx43IWpbKcEOoRdnjgZ00eBpcKCRM4mVHALZSc4"
 
@@ -96,7 +97,7 @@ def _try_refresh():
             xbmc.log("MDBList Scrobbler: OAuth token refreshed", level=xbmc.LOGDEBUG)
             return True
     except Exception as e:
-        xbmc.log("MDBList Scrobbler: Token refresh failed - {}".format(e), level=xbmc.LOGERROR)
+        xbmc.log("MDBList Scrobbler: Token refresh failed - {}".format(request_error(e)), level=xbmc.LOGERROR)
     return False
 
 
@@ -177,7 +178,7 @@ def run_connect_flow():
         )
         data = r.json()
     except Exception as e:
-        xbmcgui.Dialog().ok("MDBList OAuth", "Failed to start authorization: {}".format(str(e)[:120]))
+        xbmcgui.Dialog().ok("MDBList OAuth", "Failed to start authorization: {}".format(request_error(e)))
         return
 
     if not data.get("device_code"):
@@ -200,7 +201,7 @@ def run_connect_flow():
     try:
         qr_path = _fetch_qr_code(complete_url)
     except Exception as e:
-        xbmc.log("MDBList Scrobbler: QR code fetch failed - {}".format(e), level=xbmc.LOGWARNING)
+        xbmc.log("MDBList Scrobbler: QR code fetch failed - {}".format(request_error(e)), level=xbmc.LOGWARNING)
 
     from resources.lib.oauth_dialog import OAuthDialog
     addon_path = _addon().getAddonInfo("path")

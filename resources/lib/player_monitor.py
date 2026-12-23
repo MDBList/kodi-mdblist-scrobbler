@@ -10,7 +10,7 @@ import xbmcgui
 from resources.lib import oauth, ratings_sync, sync_orchestrator
 from resources.lib.mdblist_api import MDBListApiError, parse_retry_after
 from resources.lib.timer import Timer
-from resources.lib.utils import jsonrpc_request, fix_unique_ids
+from resources.lib.utils import jsonrpc_request, fix_unique_ids, request_error
 
 
 REQUEST_TIMEOUT_SECONDS = 5
@@ -288,7 +288,7 @@ class PlayerMonitor(xbmc.Player):
                 if attempt < REQUEST_RETRY_ATTEMPTS:
                     xbmc.log(
                         "MDBList Scrobbler: Request failed on attempt {}/{} for '{}' - {}".format(
-                            attempt, REQUEST_RETRY_ATTEMPTS, event, str(exception)
+                            attempt, REQUEST_RETRY_ATTEMPTS, event, request_error(exception)
                         ),
                         level=xbmc.LOGWARNING,
                     )
@@ -297,14 +297,14 @@ class PlayerMonitor(xbmc.Player):
 
                 xbmc.log(
                     "MDBList Scrobbler: Request failed after {} attempts for '{}' - {}".format(
-                        REQUEST_RETRY_ATTEMPTS, event, str(exception)
+                        REQUEST_RETRY_ATTEMPTS, event, request_error(exception)
                     ),
                     level=xbmc.LOGWARNING,
                 )
                 return None
             except Exception as exception:
                 xbmc.log(
-                    "MDBList Scrobbler: Unexpected failure for '{}' - {}".format(event, str(exception)),
+                    "MDBList Scrobbler: Unexpected failure for '{}' - {}".format(event, request_error(exception)),
                     level=xbmc.LOGERROR,
                 )
                 return None
