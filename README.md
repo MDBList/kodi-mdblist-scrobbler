@@ -139,7 +139,8 @@ All three are configured under **Settings > Sync**, and are off by default:
 
 - A lightweight check against MDBList's activity feed runs every 10 minutes; if watched status or ratings actually changed remotely, the affected item(s) are pulled and applied to the Kodi library.
 - A full reconciliation additionally runs once a day, on library scan, and on manual "Sync now" -- this also catches anything the incremental checks might have missed (e.g. the addon was offline when a change happened).
-- An item Kodi refuses a watched or rating change for (e.g. removed from the library mid-sync) is skipped with a warning in the log, and the rest of the sync carries on. That item stays out of sync until it's changed again, or until a full reconciliation (e.g. after reconnecting the account).
+- An item Kodi refuses a watched or rating change for (e.g. removed from the library mid-sync) is skipped with a warning in the log, and the rest of the sync carries on. The next full reconciliation (the daily one, or "Sync now") tries it once more; if Kodi refuses it again, it stays out of sync until it's changed again.
+- A change you make in Kodi while a sync is running isn't overwritten by what that sync pulls from MDBList: it's sent to MDBList on the next sync.
 - Collection/library sync has no pull direction: MDBList reflects what's in your Kodi library, not the other way around, since Kodi can't materialize a file it doesn't have.
 
 ### Conflict resolution
