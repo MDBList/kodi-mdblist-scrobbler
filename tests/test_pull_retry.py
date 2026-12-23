@@ -8,7 +8,7 @@ Run from the repo root (kodistubs provides xbmc):
 import unittest
 from unittest import mock
 
-from resources.lib import watched_sync
+from resources.lib import ratings_sync, watched_sync
 
 REMOTE_WATCH = "2026-01-03T12:00:00Z"
 SERVER_TIME = "2026-01-06T00:00:00Z"
@@ -143,6 +143,79 @@ class WatchedRetryTests(unittest.TestCase):
         pull_retry.assert_not_called()
         pull_full.assert_not_called()
         incremental.assert_called_once()
+
+
+
+def _rated(dbid, tmdb, userrating):
+    return dict(_movie(dbid, tmdb, 0), userrating=userrating)
+
+
+def _ratings_listed(**ratings):
+    return {"movies": [{"movie": {"ids": {"tmdb": int(t[1:])}}, "rating": r} for t, r in ratings.items()], "episodes": []}
+
+
+class RatingsRetryTests(unittest.TestCase):
+    def _run(self, fn, known, listed, retry=None):
+        writes = []
+
+        def kodi(method, params=None):
+            writes.append(params)
+            return "OK"
+
+        with mock.patch.object(ratings_sync, "jsonrpc_request", kodi), \
+                mock.patch.object(ratings_sync.mdblist_api, "fetch_sync_items", return_value=listed), \
+                mock.patch.object(ratings_sync, "sync_state") as state:
+            state.get_known_items.return_value = known
+            state.get_retry_items.return_value = retry or {}
+            result = fn()
+        return result, writes, state
+
+    def test_full_pull_keeps_a_rating_not_sent_yet(self):
+        # 77 was re-rated in Kodi (6 -> 9) and not pushed yet; 88 is unchanged
+        # in Kodi and was re-rated on MDBList
+        unsent = _rated(1, 77, 9)
+        synced = _rated(2, 88, 5)
+        snapshot = _snapshot(unsent, synced)
+        known = {"movie:tmdb:77": {"rating": 6}, "movie:tmdb:88": {"rating": 5}}
+
+        _result, writes, _state = self._run(
+            lambda: ratings_sync._pull_full(snapshot, SERVER_TIME), known, _ratings_listed(t77=6, t88=7),
+        )
+
+        self.assertEqual(writes, [{"userrating": 7, "movieid": 2}])
+        self.assertEqual(unsent["userrating"], 9)
+
+    def test_full_pull_keeps_a_rating_removed_in_kodi_and_not_sent_yet(self):
+        unrated = _rated(1, 77, 0)
+        _result, writes, _state = self._run(
+            lambda: ratings_sync._pull_full(_snapshot(unrated), SERVER_TIME),
+            {"movie:tmdb:77": {"rating": 6}}, _ratings_listed(t77=6),
+        )
+        self.assertEqual(writes, [])
+
+    def test_retry_applies_only_the_stored_item(self):
+        refused = _rated(1, 77, 0)
+        other = _rated(2, 88, 4)
+        snapshot = _snapshot(refused, other)
+
+        applied, writes, state = self._run(
+            lambda: ratings_sync._pull_retry(snapshot, {"movie:tmdb:77": {"rating": 8, "kodi_rating": 0}}),
+            {}, _ratings_listed(t77=8, t88=9),
+        )
+
+        self.assertEqual(applied, 1)
+        self.assertEqual(writes, [{"userrating": 8, "movieid": 1}])
+        state.add_retry_items.assert_not_called()
+        self.assertEqual(list(state.remove_retry_items.call_args.args[1]), ["movie:tmdb:77"])
+
+    def test_retry_skips_an_item_rated_in_kodi_since(self):
+        record = _rated(1, 77, 3)
+        applied, writes, _state = self._run(
+            lambda: ratings_sync._pull_retry(_snapshot(record), {"movie:tmdb:77": {"rating": 8, "kodi_rating": 0}}),
+            {}, _ratings_listed(t77=8),
+        )
+        self.assertEqual(applied, 0)
+        self.assertEqual(writes, [])
 
 
 if __name__ == "__main__":

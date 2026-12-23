@@ -50,7 +50,7 @@ class FailedWriteTests(unittest.TestCase):
         self.assertEqual(record["playcount"], 1)
         self.assertFalse(changes["removed"])
 
-    def test_refused_rating_is_skipped_and_not_recorded(self):
+    def test_refused_rating_is_skipped_and_kept_for_a_retry(self):
         record = _episode()
         changes = ratings_sync._new_pull_changes()
         with mock.patch.object(ratings_sync, "jsonrpc_request", _refuse):
@@ -58,54 +58,55 @@ class FailedWriteTests(unittest.TestCase):
         self.assertFalse(applied)
         self.assertEqual(record["userrating"], 0)
         self.assertFalse(changes["upserts"])
-        self.assertTrue(changes["retry_in_full_pull"])
+        self.assertEqual(changes["retry"], {"episode:tmdb:1396:1:1": {"rating": 8, "kodi_rating": 0}})
 
-    def test_refused_unrate_is_not_left_for_a_full_pull(self):
-        # The full pull only lists the ratings MDBList has: it couldn't apply it
+    def test_refused_unrate_is_kept_for_a_retry(self):
         record = _episode(userrating=8)
-        changes = ratings_sync._new_pull_changes()
+        changes = ratings_sync._new_pull_changes({"episode:tmdb:1396:1:1": {"rating": 8}})
         with mock.patch.object(ratings_sync, "jsonrpc_request", _refuse):
             ratings_sync._apply_rating(record, 0, changes)
-        self.assertFalse(changes["retry_in_full_pull"])
+        self.assertEqual(changes["retry"], {"episode:tmdb:1396:1:1": {"rating": 0, "kodi_rating": 8}})
 
     def _movie_snapshot(self):
         return dict(_episode(), dbtype="movie", ids={"tmdb": 77})
 
-    def test_incremental_ratings_pull_with_a_refused_rating_has_the_next_run_pull_in_full(self):
+    def test_incremental_ratings_pull_keeps_a_refused_rating_for_the_next_pull(self):
         record = self._movie_snapshot()
         entry = {"category": ratings_sync.JOURNAL_CATEGORY, "item_type": "movie", "ids": {"tmdb": 77}, "rating": 8}
         with mock.patch.object(ratings_sync, "jsonrpc_request", _refuse), \
                 mock.patch.object(ratings_sync.library_snapshot, "find_movie_match", return_value=record), \
                 mock.patch.object(ratings_sync, "sync_state") as state:
+            state.get_known_items.return_value = {}
             ratings_sync._pull_incremental({}, [entry], "2026-12-22T10:00:00Z")
         state.set_synced_at.assert_called_once()
-        state.set_full_reconcile_pending.assert_called_once_with(ratings_sync.CATEGORY, True)
+        state.add_retry_items.assert_called_once_with(
+            ratings_sync.CATEGORY, {"movie:tmdb:77": {"rating": 8, "kodi_rating": 0}}
+        )
+        state.set_full_reconcile_pending.assert_not_called()
 
-    def test_incremental_ratings_pull_that_saves_everything_leaves_the_flag_alone(self):
+    def test_incremental_ratings_pull_that_saves_everything_keeps_nothing(self):
         record = self._movie_snapshot()
         entry = {"category": ratings_sync.JOURNAL_CATEGORY, "item_type": "movie", "ids": {"tmdb": 77}, "rating": 8}
         with mock.patch.object(ratings_sync, "jsonrpc_request", return_value="OK"), \
                 mock.patch.object(ratings_sync.library_snapshot, "find_movie_match", return_value=record), \
                 mock.patch.object(ratings_sync, "sync_state") as state:
+            state.get_known_items.return_value = {}
             ratings_sync._pull_incremental({}, [entry], "2026-12-22T10:00:00Z")
+        state.add_retry_items.assert_called_once_with(ratings_sync.CATEGORY, {})
         state.set_full_reconcile_pending.assert_not_called()
 
-    def test_pending_ratings_retry_runs_a_full_pull_and_clears_the_flag_once_saved(self):
-        record = self._movie_snapshot()
-        data = {"movies": [{"movie": {"ids": {"tmdb": 77}}, "rating": 8}], "episodes": []}
-        with mock.patch.object(ratings_sync, "jsonrpc_request", return_value="OK") as rpc, \
-                mock.patch.object(ratings_sync.library_snapshot, "find_movie_match", return_value=record), \
-                mock.patch.object(ratings_sync.mdblist_api, "fetch_sync_items", return_value=data), \
-                mock.patch.object(ratings_sync.mdblist_api, "fetch_journal") as journal, \
+    def test_a_flag_left_by_1_3_18_is_cleared_without_a_full_pull(self):
+        with mock.patch.object(ratings_sync.mdblist_api, "fetch_sync_items") as full_list, \
+                mock.patch.object(ratings_sync.mdblist_api, "fetch_journal", return_value={"entries": []}), \
                 mock.patch.object(ratings_sync, "sync_state") as state:
             state.get_synced_at.return_value = "2026-12-21T10:00:00Z"
             state.get_full_reconcile_pending.return_value = True
+            state.get_retry_items.return_value = {}
+            state.get_known_items.return_value = {}
             result = ratings_sync.pull({}, "2026-12-22T10:00:00Z")
-        self.assertEqual(result["mode"], "full")
-        journal.assert_not_called()
-        rpc.assert_called_once()
+        self.assertEqual(result["mode"], "incremental")
+        full_list.assert_not_called()
         state.set_full_reconcile_pending.assert_called_once_with(ratings_sync.CATEGORY, False)
-
 
 if __name__ == "__main__":
     unittest.main()
