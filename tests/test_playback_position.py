@@ -66,7 +66,7 @@ class PlaybackPositionTests(unittest.TestCase):
         playback.playing = False
 
         sent = []
-        monitor.send_request = lambda event, use_cached_time=False: sent.append((event, monitor.get_progress_percent()))
+        monitor.send_request = lambda event: sent.append((event, monitor.get_progress_percent()))
         with mock.patch.object(monitor, "prompt_for_rating") as prompt:
             monitor.onPlayBackEnded()
 
@@ -91,7 +91,7 @@ class PlaybackPositionTests(unittest.TestCase):
         playback.playing = False
 
         sent = []
-        monitor.send_request = lambda event, use_cached_time=False: sent.append((event, monitor.get_progress_percent()))
+        monitor.send_request = lambda event: sent.append((event, monitor.get_progress_percent()))
         monitor.onPlayBackEnded()
 
         self.assertEqual(sent, [("end", 40.0)])
@@ -105,6 +105,24 @@ class PlaybackPositionTests(unittest.TestCase):
         monitor.update_time()
 
         self.assertEqual((monitor.total_time, monitor.current_time), (EPISODE_SECONDS, EPISODE_SECONDS - 3))
+
+    def test_end_sent_while_the_next_playlist_item_plays_goes_by_this_items_position(self):
+        # The real send path: Kodi already plays episode B when A's end is
+        # handled, so asking Kodi would give B's first seconds
+        playback = FakePlayback(position=EPISODE_SECONDS - 20)
+        monitor = _monitor(playback)
+        monitor.video_info = {"type": "movie", "id": 7, "title": "A", "uniqueid": {"tmdb": "77"}}
+        monitor.update_time()
+        playback.file, playback.total, playback.position = "/tv/show/s01e02.mkv", 44 * 60, 5
+
+        posted = []
+        with mock.patch.object(player_monitor.oauth, "ensure_valid_token", return_value="token"), \
+                mock.patch.object(monitor, "post_scrobble_request",
+                                  lambda event, endpoint, url, json_data, headers: posted.append(json_data)), \
+                mock.patch.object(monitor, "prompt_for_rating"):
+            monitor.onPlayBackEnded()
+
+        self.assertEqual([p["progress"] for p in posted], [100.0])
 
     def test_seeking_back_still_refreshes_the_position(self):
         playback = FakePlayback(position=30 * 60)
@@ -138,7 +156,7 @@ class PlaybackPositionTests(unittest.TestCase):
 
     def test_a_new_item_opening_stops_the_position_refresh(self):
         monitor = _monitor(FakePlayback())
-        monitor.send_request = lambda event, use_cached_time=False: None
+        monitor.send_request = lambda event: None
         monitor.start_interval_timer()
         self.addCleanup(monitor.stop_interval_timer)  # never leave a timer thread running
 
@@ -151,7 +169,7 @@ class PlaybackPositionTests(unittest.TestCase):
         playback = FakePlayback(position=60)
         monitor = _monitor(playback)
         sent = []
-        monitor.send_request = lambda event, use_cached_time=False: sent.append(event)
+        monitor.send_request = lambda event: sent.append(event)
 
         with mock.patch.object(player_monitor, "POSITION_REFRESH_SECONDS", 0.02):
             monitor.start_interval_timer()
@@ -175,7 +193,7 @@ class PlaybackPositionTests(unittest.TestCase):
         playback.playing = False
 
         sent = []
-        monitor.send_request = lambda event, use_cached_time=False: sent.append((event, monitor.get_progress_percent()))
+        monitor.send_request = lambda event: sent.append((event, monitor.get_progress_percent()))
         with mock.patch.object(monitor, "prompt_for_rating"):
             monitor.onPlayBackStopped()
 
@@ -228,7 +246,7 @@ class PlaybackPositionTests(unittest.TestCase):
         self.assertEqual(monitor.current_time, EPISODE_SECONDS - 3)
 
         sent = []
-        monitor.send_request = lambda event, use_cached_time=False: sent.append((event, monitor.get_progress_percent()))
+        monitor.send_request = lambda event: sent.append((event, monitor.get_progress_percent()))
         with mock.patch.object(monitor, "prompt_for_rating"):
             monitor.finalize_previous_playback_on_transition()
 
@@ -239,7 +257,7 @@ class PlaybackPositionTests(unittest.TestCase):
         monitor = _monitor(playback)
         monitor.update_time()
         playback.position = 60
-        monitor.send_request = lambda event, use_cached_time=False: None
+        monitor.send_request = lambda event: None
         monitor.onPlayBackSeek(60 * 1000, 0)
 
         self.assertEqual(monitor.current_time, 60)

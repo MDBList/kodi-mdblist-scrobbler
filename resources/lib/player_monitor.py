@@ -118,7 +118,7 @@ class PlayerMonitor(xbmc.Player):
             )
             return default
 
-    def build_payload(self, event: str, use_cached_time: bool = False):
+    def build_payload(self, event: str):
         if not self.video_info:
             return None
 
@@ -137,12 +137,11 @@ class PlayerMonitor(xbmc.Player):
             xbmc.log("MDBList Scrobbler: Scrobbling disabled for media type '{}'".format(media_type), level=xbmc.LOGDEBUG)
             return None
 
-        if use_cached_time:
-            total_time = self.total_time
-            current_time = self.current_time
-        else:
-            total_time = self.getTotalTime() if self.isPlaying() else self.total_time
-            current_time = self.getTime() if self.isPlaying() else self.current_time
+        # The cached position, which every event refreshes before sending
+        # (update_time): it is checked to be this item's. Kodi's own may be
+        # the next playlist item's already, when it opens as this one ends.
+        total_time = self.total_time
+        current_time = self.current_time
 
         if total_time is not None:
             if total_time < 0:
@@ -212,7 +211,7 @@ class PlayerMonitor(xbmc.Player):
 
         return None
 
-    def send_request(self, event: str, use_cached_time: bool = False):
+    def send_request(self, event: str):
         if not self.get_bool_setting("event.{}".format(event), True):
             xbmc.log("MDBList Scrobbler: Event '{}' disabled in settings, skipping".format(event), level=xbmc.LOGDEBUG)
             return
@@ -222,7 +221,7 @@ class PlayerMonitor(xbmc.Player):
             return
 
         video_info = self.video_info
-        json_data = self.build_payload(event, use_cached_time=use_cached_time)
+        json_data = self.build_payload(event)
         if not json_data:
             return
 
@@ -615,7 +614,7 @@ class PlayerMonitor(xbmc.Player):
             ),
             level=xbmc.LOGDEBUG,
         )
-        self.send_request("stop", use_cached_time=True)
+        self.send_request("stop")
         self.prompt_for_rating("stop")
         self.video_info = {}
 

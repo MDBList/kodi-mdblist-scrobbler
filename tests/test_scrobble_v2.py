@@ -23,6 +23,7 @@ def _monitor():
     monitor.isPlaying = lambda: True
     monitor.getTime = lambda: 50 * 60
     monitor.getTotalTime = lambda: 60 * 60
+    monitor.total_time, monitor.current_time = 60 * 60, 50 * 60
     monitor.get_bool_setting = lambda setting_id, default=False: True
     monitor.video_info = {"type": "movie", "id": 3, "title": "The Matrix", "uniqueid": {"tmdb": "603", "imdb": "tt0133093"}}
     return monitor
