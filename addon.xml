@@ -23,7 +23,7 @@
         <summary lang="en_GB">MDBList Scrobbler &amp; Sync</summary>
         <description lang="en_GB">Track watched TV shows and movies with MDBList scrobble endpoints, and two-way sync watched status, ratings, and library/collection with MDBList</description>
         <website>https://mdblist.com</website>
-        <source>https://github.com/linaspurinis/kodi-mdblist-scrobbler</source>
+        <source>https://github.com/MDBList/kodi-mdblist-scrobbler</source>
         <assets>
             <icon>icon.png</icon>
             <fanart>mdblist-kodi.png</fanart>
