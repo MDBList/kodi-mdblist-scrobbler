@@ -420,11 +420,13 @@ def _pull_full_apply(snapshot, server_time, trusted, seed, changes):
 
     applied = 0
     matched_keys = set()
+    remote_ids = set()
 
     for entry in data.get("movies", []):
         ids = (entry.get("movie") or {}).get("ids") or {}
         if not ids:
             continue
+        remote_ids.update(_movie_id_keys(ids))
         applied_ok, key = _apply_movie_entry(snapshot, ids, "active", entry.get("last_watched_at"), changes)
         if key:
             matched_keys.add(key)
@@ -436,6 +438,7 @@ def _pull_full_apply(snapshot, server_time, trusted, seed, changes):
         show_ids = (episode.get("show") or {}).get("ids") or {}
         if not show_ids:
             continue
+        remote_ids.update(_episode_id_keys(show_ids, episode.get("season"), episode.get("number"), episode.get("ids")))
         applied_ok, key = _apply_episode_entry(
             snapshot, show_ids, episode.get("season"), episode.get("number"),
             "active", entry.get("last_watched_at"), episode.get("ids"), changes,
@@ -481,9 +484,13 @@ def _pull_full_apply(snapshot, server_time, trusted, seed, changes):
     for episode in library_snapshot.iter_episodes(snapshot):
         if episode.get("file"):
             episodes_per_file[episode["file"]] = episodes_per_file.get(episode["file"], 0) + 1
+    # A title in the library twice (e.g. one entry with only a TMDb id, one
+    # with only an IMDb id) is matched to just one of them above: any of its
+    # ids on the list counts it as listed, so the other isn't unwatched.
     candidate_removals = [
         (record, key) for record, key in locally_watched
-        if key not in matched_keys and episodes_per_file.get(record.get("file"), 0) <= 1
+        if key not in matched_keys and not _listed_remotely(record, remote_ids)
+        and episodes_per_file.get(record.get("file"), 0) <= 1
     ]
     remote_count = len(data.get("movies", [])) + len(data.get("episodes", []))
     hold_removals = bool(candidate_removals) and _should_hold_pull_removals(
@@ -529,6 +536,32 @@ def _pull_full_apply(snapshot, server_time, trusted, seed, changes):
     if hold_removals:
         return {"pulled_applied": applied, "mode": "full", "skipped_remove": len(candidate_removals)}
     return {"pulled_applied": applied, "mode": "full"}
+
+
+def _movie_id_keys(ids):
+    return {"movie:{}:{}".format(provider, value) for provider, value in ids.items() if value not in (None, "")}
+
+
+def _episode_id_keys(show_ids, season, episode, episode_ids=None):
+    keys = {
+        "episode:{}:{}:{}:{}".format(provider, value, season, episode)
+        for provider, value in show_ids.items() if value not in (None, "")
+    }
+    keys.update(
+        "episode-id:{}:{}".format(provider, value)
+        for provider, value in (episode_ids or {}).items() if value not in (None, "")
+    )
+    return keys
+
+
+def _listed_remotely(record, remote_ids):
+    """Whether any of the record's ids is on MDBList's list -- not just the
+    one the list was matched to the library by."""
+    if record["dbtype"] == "movie":
+        keys = _movie_id_keys(record["ids"])
+    else:
+        keys = _episode_id_keys(record["show_ids"], record["season"], record["episode"], record.get("episode_ids"))
+    return not keys.isdisjoint(remote_ids)
 
 
 def _should_hold_pull_removals(remote_count, candidate_count, known_count, trusted):
