@@ -188,6 +188,7 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
     # Returns whether Kodi saved it. One item Kodi refuses (e.g. removed from
     # the library since the snapshot) is logged and skipped, not left to
     # fail the whole sync.
+    current = None
     try:
         # The decision was made against the snapshot (or this pull's own
         # earlier write, kept in record); a change in Kodi since then is
@@ -215,7 +216,7 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
             )
             still_unwatched = playcount > 0 and not record["playcount"] and not current[0]
             if still_unwatched:
-                _note_retry(changes, record, unwatch=False, reason="skipped")
+                _note_retry(changes, record, unwatch=False, reason="skipped", state=current)
             return False
         if record["dbtype"] == "movie":
             jsonrpc_request("VideoLibrary.SetMovieDetails", dict(params, movieid=record["dbid"]))
@@ -228,20 +229,39 @@ def _set_watched(record, playcount, lastplayed=None, changes=None):
             level=xbmc.LOGWARNING,
         )
         # The cursor moves on: the next trusted run retries this item alone
-        _note_retry(changes, record, unwatch=playcount == 0, reason="refused")
+        state = current or (record["playcount"], record.get("lastplayed"))
+        _note_retry(changes, record, unwatch=playcount == 0, reason="refused", state=state)
         return False
     return True
 
 
-def _note_retry(changes, record, unwatch, reason):
+def _note_retry(changes, record, unwatch, reason, state):
     """Notes an item this pull couldn't apply, for the next trusted run to
     retry on its own (see _pull_retry). unwatch: the change was an unwatch,
-    which the retry applies when MDBList's list no longer has the item."""
+    which the retry applies when MDBList's list no longer has the item.
+    state: Kodi's (playcount, lastplayed) for the item then, which the retry
+    applies against (see _retry_still_applies)."""
     if changes is None:
         return
     key = _canonical_key(record)
     if key:
-        changes["retry"][key] = {"unwatch": unwatch, "reason": reason}
+        changes["retry"][key] = {
+            "unwatch": unwatch, "reason": reason, "playcount": state[0] or 0, "lastplayed": state[1] or None,
+        }
+
+
+def _retry_still_applies(record, item):
+    """Whether Kodi still has the item as it was when the pulled change was
+    stored for a retry. A change since -- a rewatch, an unwatch -- is newer
+    than the stored one, and the push sends it. Without this check, a
+    retried unwatch, dated by the server at the retry, would clear a rewatch
+    MDBList's list doesn't show (not sent, or listed under ids the library
+    doesn't match). An entry stored before the state was recorded can't be
+    checked: its watch is retried as before (the remote date still loses to
+    a newer local play), its unwatch is dropped."""
+    if "playcount" not in item:
+        return not item.get("unwatch")
+    return not _changed_since((item["playcount"], item.get("lastplayed")), (record["playcount"], record.get("lastplayed")))
 
 
 def _lastplayed_after_write(record):
@@ -688,7 +708,8 @@ def _pull_retry(snapshot, server_time, retry):
     """Retries the items an earlier pull couldn't apply, and only them: reads
     MDBList's watched list and applies the entries that match one, plus an
     unwatch for an item whose unwatch was refused and that the list no longer
-    has. No other item is touched. A second refusal isn't kept: one item Kodi
+    has. No other item is touched, nor one changed in Kodi since it was
+    stored (see _retry_still_applies). A second refusal isn't kept: one item Kodi
     always refuses would otherwise be fetched for on every trusted run.
     Returns how many changes it applied."""
     data = mdblist_api.fetch_sync_items("/sync/watched", extended=None)
@@ -702,7 +723,8 @@ def _pull_retry(snapshot, server_time, retry):
             key = _canonical_key(match) if match else None
             if key in retry:
                 listed.add(key)
-                if _apply_watched(match, "active", entry.get("last_watched_at"), changes):
+                if _retry_still_applies(match, retry[key]) and \
+                        _apply_watched(match, "active", entry.get("last_watched_at"), changes):
                     applied += 1
 
         for entry in data.get("episodes", []):
@@ -714,14 +736,15 @@ def _pull_retry(snapshot, server_time, retry):
             key = _canonical_key(match) if match else None
             if key in retry:
                 listed.add(key)
-                if _apply_watched(match, "active", entry.get("last_watched_at"), changes):
+                if _retry_still_applies(match, retry[key]) and \
+                        _apply_watched(match, "active", entry.get("last_watched_at"), changes):
                     _copy_to_file_siblings(snapshot, match)
                     applied += 1
 
         records = _records_by_key(snapshot)
         for key, item in retry.items():
             record = records.get(key)
-            if not item.get("unwatch") or key in listed or not record:
+            if not item.get("unwatch") or key in listed or not record or not _retry_still_applies(record, item):
                 continue
             if _apply_watched(record, "removed", server_time or _now_iso(), changes):
                 if record["dbtype"] == "episode":

@@ -85,7 +85,8 @@ class WatchedRetryTests(unittest.TestCase):
         kodi = FakeLibrary([record])
 
         applied, _state = self._retry(
-            kodi, _snapshot(record), _listed(), {"movie:tmdb:77": {"unwatch": True, "reason": "refused"}},
+            kodi, _snapshot(record), _listed(),
+            {"movie:tmdb:77": {"unwatch": True, "reason": "refused", "playcount": 1, "lastplayed": "2025-12-01 20:00:00"}},
         )
 
         self.assertEqual(applied, 1)
@@ -102,6 +103,53 @@ class WatchedRetryTests(unittest.TestCase):
 
         self.assertEqual(applied, 0)
         self.assertEqual(kodi.writes, [])
+
+    def test_refused_unwatch_skips_an_item_rewatched_in_kodi_since(self):
+        # Refused while watched once; rewatched since, and MDBList's list
+        # doesn't show the rewatch: the retry's server-dated unwatch would clear it
+        record = _movie(1, 77, 2, "2026-01-05 21:00:00")
+        kodi = FakeLibrary([record])
+
+        applied, _state = self._retry(
+            kodi, _snapshot(record), _listed(),
+            {"movie:tmdb:77": {"unwatch": True, "reason": "refused", "playcount": 1, "lastplayed": "2025-12-01 20:00:00"}},
+        )
+
+        self.assertEqual(applied, 0)
+        self.assertEqual(kodi.writes, [])
+
+    def test_refused_unwatch_applies_when_kodi_still_has_the_stored_state(self):
+        record = _movie(1, 77, 1, "2025-12-01 20:00:00")
+        kodi = FakeLibrary([record])
+
+        applied, _state = self._retry(
+            kodi, _snapshot(record), _listed(),
+            {"movie:tmdb:77": {"unwatch": True, "reason": "refused", "playcount": 1, "lastplayed": "2025-12-01 20:00:00"}},
+        )
+
+        self.assertEqual(applied, 1)
+        self.assertEqual(kodi.state[1]["playcount"], 0)
+
+    def test_refused_watch_skips_an_item_unwatched_in_kodi_since(self):
+        # Refused while watched at an older date; unwatched in Kodi since --
+        # an unwatch carries no date, so the remote watch would undo it
+        record = _movie(1, 77, 0, "2025-12-01 20:00:00")
+        kodi = FakeLibrary([record])
+
+        applied, _state = self._retry(
+            kodi, _snapshot(record), _listed(77),
+            {"movie:tmdb:77": {"unwatch": False, "reason": "refused", "playcount": 1, "lastplayed": "2025-12-01 20:00:00"}},
+        )
+
+        self.assertEqual(applied, 0)
+        self.assertEqual(kodi.writes, [])
+
+    def test_entry_stored_without_state(self):
+        # Stored before the state was recorded: an unwatch can't be checked
+        # and is dropped; a watch is retried as before
+        record = _movie(1, 77, 1, "2025-12-01 20:00:00")
+        self.assertFalse(watched_sync._retry_still_applies(record, {"unwatch": True, "reason": "refused"}))
+        self.assertTrue(watched_sync._retry_still_applies(record, {"unwatch": False, "reason": "refused"}))
 
     def test_a_second_refusal_is_not_stored(self):
         record = _movie(1, 77, 0)

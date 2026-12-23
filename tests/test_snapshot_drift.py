@@ -144,7 +144,7 @@ class SnapshotDriftTests(unittest.TestCase):
         self.assertEqual(kodi.writes, [])
         state.set_synced_at.assert_called_once()
         state.add_retry_items.assert_called_once_with(
-            watched_sync.CATEGORY, {"movie:tmdb:77": {"unwatch": False, "reason": "skipped"}}
+            watched_sync.CATEGORY, {"movie:tmdb:77": {"unwatch": False, "reason": "skipped", "playcount": 0, "lastplayed": REWATCHED}}
         )
         state.set_full_reconcile_pending.assert_not_called()
 
@@ -161,7 +161,7 @@ class SnapshotDriftTests(unittest.TestCase):
         state = self._pull_incremental(RefusingKodi(0, None), _movie(0, None), entry)
 
         state.add_retry_items.assert_called_once_with(
-            watched_sync.CATEGORY, {"movie:tmdb:77": {"unwatch": False, "reason": "refused"}}
+            watched_sync.CATEGORY, {"movie:tmdb:77": {"unwatch": False, "reason": "refused", "playcount": 0, "lastplayed": None}}
         )
         state.set_full_reconcile_pending.assert_not_called()
 
@@ -216,7 +216,7 @@ class SnapshotDriftTests(unittest.TestCase):
 
         state.set_full_reconcile_pending.assert_called_once_with(watched_sync.CATEGORY, False)
         state.add_retry_items.assert_called_once_with(
-            watched_sync.CATEGORY, {"movie:tmdb:77": {"unwatch": False, "reason": "refused"}}
+            watched_sync.CATEGORY, {"movie:tmdb:77": {"unwatch": False, "reason": "refused", "playcount": 0, "lastplayed": None}}
         )
 
     def test_incremental_pull_without_a_local_change_leaves_the_pending_flag_alone(self):
