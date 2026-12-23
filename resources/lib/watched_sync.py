@@ -50,18 +50,35 @@ def _canonical_key(record):
     return library_snapshot.canonical_episode_key(record["show_ids"], record["season"], record["episode"])
 
 
-def _current_watched_items(snapshot):
+def _rewatch_in_progress(record, item, known_item):
+    """Whether a title MDBList has as watched was started again and stopped
+    partway: still watched (playcount > 0), with a resume point, and a
+    lastplayed after the synced watch. Kodi moves lastplayed when a play
+    stops partway and leaves playcount as it was, so the push would send
+    that stop as a new watch. The synced watch stands until the play
+    finishes (which clears the resume point) or the item is unwatched."""
+    if not known_item or record["playcount"] <= 0 or (record.get("resume_position") or 0) <= 0:
+        return False
+    known, current = known_item.get("watched_at"), item.get("watched_at")
+    if not current:
+        return False
+    return not known or (current[:19] > known[:19] and _watched_at_changed(known_item, item))
+
+
+def _current_watched_items(snapshot, known=None):
+    """The items to have as watched on MDBList: each one with a playcount, at
+    its lastplayed -- or, started again and stopped partway, at the watch last
+    synced for it (see _rewatch_in_progress). known: the synced items."""
+    known = known or {}
     items = {}
-    for movie in library_snapshot.iter_movies(snapshot):
-        if movie["playcount"] > 0:
-            key = library_snapshot.canonical_movie_key(movie["ids"])
-            if key:
-                items[key] = _movie_item(movie)
-    for episode in library_snapshot.iter_episodes(snapshot):
-        if episode["playcount"] > 0:
-            key = library_snapshot.canonical_episode_key(episode["show_ids"], episode["season"], episode["episode"])
-            if key:
-                items[key] = _episode_item(episode)
+    for record in list(library_snapshot.iter_movies(snapshot)) + list(library_snapshot.iter_episodes(snapshot)):
+        if record["playcount"] <= 0:
+            continue
+        key = _canonical_key(record)
+        if not key:
+            continue
+        item = _movie_item(record) if record["dbtype"] == "movie" else _episode_item(record)
+        items[key] = known[key] if _rewatch_in_progress(record, item, known.get(key)) else item
     return items
 
 
@@ -105,7 +122,7 @@ def push(snapshot, allow_remove=False):
     the full diff, not just by the live push from /scrobble/stop.
 
     allow_remove: see sync_payload.diff_and_reconcile."""
-    current = _current_watched_items(snapshot)
+    current = _current_watched_items(snapshot, sync_state.get_known_items(CATEGORY))
     return sync_payload.diff_and_reconcile(
         CATEGORY, current, _push_add, _push_remove, value_changed=_watched_at_changed, allow_remove=allow_remove,
     )
@@ -132,6 +149,9 @@ def push_single(record):
     if is_watched:
         item = _movie_item(record) if record["dbtype"] == "movie" else _episode_item(record)
         if known_item and not _watched_at_changed(known_item, item):
+            return {}
+        if _rewatch_in_progress(record, item, known_item):
+            # Started again and stopped partway: still the watch MDBList has
             return {}
         _push_add([item])
         xbmc.log("MDBList Sync: live push marked {} watched".format(_describe(record)), level=xbmc.LOGDEBUG)

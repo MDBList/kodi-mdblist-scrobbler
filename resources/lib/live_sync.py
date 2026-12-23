@@ -1,7 +1,7 @@
 import xbmc
 import xbmcaddon
 
-from resources.lib import ratings_sync, sync_orchestrator, watched_sync
+from resources.lib import library_snapshot, ratings_sync, sync_orchestrator, watched_sync
 from resources.lib.mdblist_api import MDBListApiError
 from resources.lib.utils import fix_unique_ids, jsonrpc_request
 
@@ -16,7 +16,7 @@ def _bool_setting(setting_id, default=False):
 def _movie_record(dbid):
     details = jsonrpc_request(
         "VideoLibrary.GetMovieDetails",
-        {"movieid": dbid, "properties": ["title", "uniqueid", "playcount", "lastplayed", "userrating"]},
+        {"movieid": dbid, "properties": ["title", "uniqueid", "playcount", "lastplayed", "resume", "userrating"]},
     ).get("moviedetails")
     if not details:
         return None
@@ -29,6 +29,7 @@ def _movie_record(dbid):
         "dbtype": "movie", "title": details.get("title"), "ids": ids,
         "playcount": details.get("playcount") or 0,
         "lastplayed": details.get("lastplayed") or None,
+        "resume_position": library_snapshot.resume_position(details),
         "userrating": details.get("userrating") or 0,
     }
 
@@ -36,7 +37,7 @@ def _movie_record(dbid):
 def _episode_record(dbid):
     details = jsonrpc_request(
         "VideoLibrary.GetEpisodeDetails",
-        {"episodeid": dbid, "properties": ["title", "season", "episode", "tvshowid", "uniqueid", "playcount", "lastplayed", "userrating"]},
+        {"episodeid": dbid, "properties": ["title", "season", "episode", "tvshowid", "uniqueid", "playcount", "lastplayed", "resume", "userrating"]},
     ).get("episodedetails")
     if not details or not details.get("tvshowid"):
         return None
@@ -55,6 +56,7 @@ def _episode_record(dbid):
         "season": details.get("season"), "episode": details.get("episode"),
         "playcount": details.get("playcount") or 0,
         "lastplayed": details.get("lastplayed") or None,
+        "resume_position": library_snapshot.resume_position(details),
         "userrating": details.get("userrating") or 0,
     }
 
