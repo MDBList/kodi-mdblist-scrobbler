@@ -61,12 +61,15 @@ def _episode_record(dbid):
     }
 
 
-def handle_library_update(dbtype, dbid):
+def handle_library_update(dbtype, dbid, added=False):
     """Called from MainMonitor.onNotification for VideoLibrary.OnUpdate --
     fires for any change to a library item's playcount/lastplayed/userrating,
     regardless of what caused it (our own scrobble/rating-prompt flow, Kodi's
     native "mark as watched"/rate dialog, another addon). Pushes just that one
-    item instead of waiting for the next full sync run."""
+    item instead of waiting for the next full sync run.
+
+    added: Kodi just added the item to the library (the notification's own
+    flag) -- see watched_sync.push_single."""
     watched_enabled = _bool_setting("sync.watched.enabled")
     ratings_enabled = _bool_setting("sync.ratings.enabled")
     if not (watched_enabled or ratings_enabled):
@@ -87,9 +90,9 @@ def handle_library_update(dbtype, dbid):
 
         try:
             if watched_enabled:
-                watched_sync.push_single(record)
+                watched_sync.push_single(record, added=added)
             if ratings_enabled:
-                ratings_sync.push_single(record)
+                ratings_sync.push_single(record, added=added)
         except MDBListApiError as exception:
             xbmc.log("MDBList Sync: live push failed - {}".format(exception), level=xbmc.LOGDEBUG)
         except sync_state.SyncStateUnreadable as exception:

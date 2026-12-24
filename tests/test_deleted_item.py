@@ -1,0 +1,134 @@
+"""Deleting or replacing a file doesn't undo having watched or rated it:
+watched and ratings forget the item without telling MDBList, and only an item
+still in the library and cleared there is removed from MDBList.
+
+Run from the repo root (kodistubs provides xbmc):
+  uv run python -m unittest tests.test_deleted_item
+"""
+import json
+import unittest
+from unittest import mock
+
+from resources.lib import collection_sync, main_monitor, ratings_sync, sync_payload, sync_state, watched_sync
+
+
+def _movie(tmdb, playcount=1, rating=8, **ids):
+    return {
+        "dbtype": "movie", "dbid": tmdb, "title": "Movie {}".format(tmdb), "ids": dict(ids, tmdb=tmdb),
+        "playcount": playcount, "lastplayed": None, "resume_position": 0.0, "userrating": rating,
+        "dateadded": None, "file": "movie.mkv", "media": {},
+    }
+
+
+def _episode(number, playcount=1, rating=8):
+    return dict(_movie(1000 + number, playcount, rating), dbtype="episode", show_ids={"tmdb": 1399}, episode_ids={},
+                season=1, episode=number)
+
+
+def _snapshot(*records):
+    snapshot = {"movie": {}, "episode": {}, "movie_records": [], "episode_records": []}
+    for record in records:
+        if record["dbtype"] == "movie":
+            snapshot["movie_records"].append(record)
+            for provider, value in record["ids"].items():
+                snapshot["movie"]["{}:{}".format(provider, value)] = record
+        else:
+            snapshot["episode_records"].append(record)
+            snapshot["episode"]["tmdb:1399:1:{}".format(record["episode"])] = record
+    return snapshot
+
+
+class DeletedItemTests(unittest.TestCase):
+    def setUp(self):
+        self.known = {"watched": {}, "ratings": {}, "collection": {}}
+        self.removals = []
+
+        def merge(category, upserts, removed_keys=None):
+            self.known[category].update(upserts or {})
+            for key in removed_keys or []:
+                self.known[category].pop(key, None)
+
+        def push(endpoint, payload):
+            if endpoint.endswith("/remove"):
+                self.removals.append((endpoint, payload))
+            return {}
+
+        for target, name, effect in (
+            (sync_state, "get_known_items", lambda category: dict(self.known[category])),
+            (sync_state, "merge_known_items", merge),
+            (sync_state, "update_unmatched", lambda *args, **kwargs: None),
+            (sync_payload.mdblist_api, "push_sync_items", push),
+        ):
+            patcher = mock.patch.object(target, name, side_effect=effect)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_deleted_items_are_forgotten_without_a_removal(self):
+        for module in (watched_sync, ratings_sync):
+            for allow_remove in (True, False):
+                with self.subTest(module=module.CATEGORY, allow_remove=allow_remove):
+                    module.push(_snapshot(_movie(1), _movie(2), _episode(1), _episode(2)))
+                    self.assertEqual(len(self.known[module.CATEGORY]), 4)
+                    result = module.push(_snapshot(_movie(1), _episode(1)), allow_remove=allow_remove)
+                    self.assertEqual(result, {"pushed_add": 0, "pushed_remove": 0, "skipped_remove": 0})
+                    self.assertEqual(set(self.known[module.CATEGORY]), {"movie:tmdb:1", "episode:tmdb:1399:1:1"})
+        self.assertEqual(self.removals, [])
+
+    def test_cleared_item_still_in_the_library_is_removed(self):
+        for module in (watched_sync, ratings_sync):
+            with self.subTest(module=module.CATEGORY):
+                self.removals.clear()
+                module.push(_snapshot(_movie(1), _movie(2)))
+                module.push(_snapshot(_movie(2, playcount=0, rating=0)), allow_remove=True)
+                self.assertEqual([payload for _, payload in self.removals], [{"movies": [{"ids": {"tmdb": 2}}]}])
+
+    def test_deleted_one_at_a_time(self):
+        movies = [_movie(n) for n in range(1, 41)]
+        watched_sync.push(_snapshot(*movies))
+        for left in range(39, 9, -1):
+            watched_sync.push(_snapshot(*movies[:left]), allow_remove=True)
+        self.assertEqual(self.removals, [])
+        self.assertEqual(len(self.known["watched"]), 10)
+
+    def test_still_watched_under_another_key_is_not_removed(self):
+        self.known["watched"]["movie:imdb:tt1"] = {"type": "movie", "ids": {"imdb": "tt1"}, "watched_at": None}
+        watched_sync.push(_snapshot(_movie(1, imdb="tt1")), allow_remove=True)
+        self.assertEqual(self.removals, [])
+        self.assertEqual(set(self.known["watched"]), {"movie:tmdb:1"})
+
+    def test_most_of_the_library_missing_keeps_the_state(self):
+        movies = [_movie(n) for n in range(1, 41)]
+        watched_sync.push(_snapshot(*movies))
+        watched_sync.push(_snapshot(movies[0]), allow_remove=True)
+        self.assertEqual(self.removals, [])
+        self.assertEqual(len(self.known["watched"]), 40)
+
+    def test_collection_still_removes_deleted_items(self):
+        collection_sync.push(_snapshot(_movie(1), _movie(2)))
+        collection_sync.push(_snapshot(_movie(1)), allow_remove=True)
+        self.assertEqual(len(self.removals), 1)
+
+    def test_file_added_unwatched_is_not_an_unwatch(self):
+        for module in (watched_sync, ratings_sync):
+            with self.subTest(module=module.CATEGORY):
+                module.push(_snapshot(_movie(1)))
+                self.assertEqual(module.push_single(_movie(1, playcount=0, rating=0), added=True), {})
+                self.assertEqual(self.removals, [])
+                self.assertEqual(self.known[module.CATEGORY], {})
+
+    def test_unwatching_live_still_removes(self):
+        for module in (watched_sync, ratings_sync):
+            module.push(_snapshot(_movie(1)))
+            self.assertEqual(module.push_single(_movie(1, playcount=0, rating=0)), {"pushed_remove": 1})
+        self.assertEqual([endpoint for endpoint, _ in self.removals], ["/sync/watched/remove", "/sync/ratings/remove"])
+
+    def test_monitor_passes_kodis_added_flag(self):
+        for data, added in (({"added": True}, True), ({}, False)):
+            with mock.patch.object(main_monitor.live_sync, "handle_library_update") as handle:
+                main_monitor.MainMonitor._handle_video_library_update(
+                    mock.Mock(), json.dumps(dict(data, item={"type": "movie", "id": 5})))
+            handle.assert_called_once_with("movie", 5, added=added)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -125,10 +125,11 @@ def push(snapshot, allow_remove=False):
     current = _current_watched_items(snapshot, sync_state.get_known_items(CATEGORY))
     return sync_payload.diff_and_reconcile(
         CATEGORY, current, _push_add, _push_remove, value_changed=_watched_at_changed, allow_remove=allow_remove,
+        find_in_library=lambda item: library_snapshot.find_known_item(snapshot, item),
     )
 
 
-def push_single(record):
+def push_single(record, added=False):
     """Immediate push for one item, triggered by a live VideoLibrary.OnUpdate
     notification (Kodi's native "mark as watched"/"mark as unwatched", not
     just our own scrobble flow). _push_add/_push_remove persist sync_state
@@ -138,7 +139,11 @@ def push_single(record):
     Returns False only when the item genuinely couldn't be pushed (no id this
     addon can map to a provider). Returns {} for "nothing to do, already in
     sync" and a populated dict when something was actually pushed -- see
-    ratings_sync.push_single, same contract, fixed for the same reason."""
+    ratings_sync.push_single, same contract, fixed for the same reason.
+
+    added: the item was just added to the library, e.g. a replaced file. Kodi
+    starts it unwatched, which isn't the user unwatching it: the synced watch
+    is dropped from sync state and MDBList keeps it."""
     key = _canonical_key(record)
     if not key:
         return False
@@ -158,6 +163,9 @@ def push_single(record):
         return {"pushed_add": 1}
 
     if not known_item:
+        return {}
+    if added:
+        sync_state.merge_known_items(CATEGORY, {}, [key])
         return {}
     _push_remove([known_item])
     xbmc.log("MDBList Sync: live push marked {} unwatched".format(_describe(record)), level=xbmc.LOGDEBUG)

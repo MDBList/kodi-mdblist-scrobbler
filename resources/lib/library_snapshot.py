@@ -287,6 +287,15 @@ def find_episode_match(snapshot, show_ids, season, episode, episode_ids=None):
     return None
 
 
+def find_known_item(snapshot, item):
+    """The library record of an item remembered in sync state, or None if
+    it's no longer in the library."""
+    if item.get("type") == "movie":
+        return find_movie_match(snapshot, item.get("ids") or {})
+    return find_episode_match(
+        snapshot, item.get("show_ids") or {}, item.get("season"), item.get("episode"), item.get("episode_ids"))
+
+
 def iter_movies(snapshot):
     seen = set()
     for record in (snapshot.get("movie") or {}).values():

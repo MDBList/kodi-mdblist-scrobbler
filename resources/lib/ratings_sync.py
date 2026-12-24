@@ -68,10 +68,11 @@ def push(snapshot, allow_remove=False):
     current = _current_rated_items(snapshot)
     return sync_payload.diff_and_reconcile(
         CATEGORY, current, _push_add, _push_remove, value_changed=_rating_changed, allow_remove=allow_remove,
+        find_in_library=lambda item: library_snapshot.find_known_item(snapshot, item),
     )
 
 
-def push_single(record):
+def push_single(record, added=False):
     """Immediate push for one item -- see watched_sync.push_single. Used both
     by the live VideoLibrary.OnUpdate listener (Kodi's native rate dialog) and
     by player_monitor's own rating-prompt flow, so the two don't duplicate
@@ -83,7 +84,9 @@ def push_single(record):
     something was actually pushed -- callers must not treat every non-False
     result as "pushed" (confirmed bug: player_monitor.save_mdblist_rating
     used to report success even when this returned None for the unmapped-id
-    case, with no distinction from the harmless already-in-sync no-op)."""
+    case, with no distinction from the harmless already-in-sync no-op).
+
+    added: see watched_sync.push_single."""
     key = _canonical_key(record)
     if not key:
         return False
@@ -99,6 +102,9 @@ def push_single(record):
         return {"pushed_add": 1}
 
     if not known_item:
+        return {}
+    if added:
+        sync_state.merge_known_items(CATEGORY, {}, [key])
         return {}
     _push_remove([known_item])
     return {"pushed_remove": 1}

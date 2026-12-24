@@ -167,7 +167,22 @@ def push_items_remove(category, endpoint, items):
         _persist_removed_chunk(category, batch)
 
 
-def diff_and_reconcile(category, current_items, push_add, push_remove, value_changed=None, allow_remove=False):
+def _cleared_in_library(record, current_items):
+    """Whether a remembered item was unwatched/unrated in the library, rather
+    than deleted from it (record None). An item found there that is still
+    watched/rated, under another key (e.g. its metadata gained an id), wasn't
+    cleared."""
+    if not record:
+        return False
+    if record["dbtype"] == "movie":
+        key = library_snapshot.canonical_movie_key(record["ids"])
+    else:
+        key = library_snapshot.canonical_episode_key(record["show_ids"], record["season"], record["episode"])
+    return key not in current_items
+
+
+def diff_and_reconcile(category, current_items, push_add, push_remove, value_changed=None, allow_remove=False,
+                       find_in_library=None):
     """Shared push+reconcile skeleton used by watched_sync/ratings_sync/
     collection_sync's push(): diff `current_items` (key -> item) against
     sync_state's known_items for `category`, call push_add(items)/
@@ -197,6 +212,14 @@ def diff_and_reconcile(category, current_items, push_add, push_remove, value_cha
     once the local library reads back correctly the very next qualifying run
     pushes it normally.
 
+    `find_in_library(known_item)` -- optional -- returns the item's library
+    record, or None. Given (watched, ratings), an item that's gone from the
+    library is never removed from MDBList: deleting a file doesn't undo having
+    watched or rated it. It's dropped from sync state instead, on every
+    trigger, so a new copy added later without the watch isn't taken for an
+    unwatch. Not given (collection), an item gone from the library is a
+    removal.
+
     push_add/push_remove are expected to persist each pushed chunk's
     known-items state as they go (see push_items/push_items_remove above),
     not just report success at the end -- so a chunk that fails partway
@@ -207,7 +230,34 @@ def diff_and_reconcile(category, current_items, push_add, push_remove, value_cha
         to_add = [item for key, item in current_items.items() if key not in known or value_changed(known[key], item)]
     else:
         to_add = [item for key, item in current_items.items() if key not in known]
-    to_remove = [item for key, item in known.items() if key not in current_items]
+
+    threshold = max(REMOVAL_MIN_BATCH, int(len(known) * REMOVAL_MAX_FRACTION))
+    to_remove, gone = [], []
+    for key, item in known.items():
+        if key in current_items:
+            continue
+        if find_in_library and not _cleared_in_library(find_in_library(item), current_items):
+            gone.append(key)
+        else:
+            to_remove.append(item)
+
+    if len(gone) > threshold:
+        # Nothing is sent to MDBList either way. This many may just mean an
+        # incomplete library: forgetting them would re-send that whole history
+        # once it reads back.
+        xbmc.log(
+            "MDBList Sync: {} - {} of {} known items are not in the library (threshold {}); kept in sync state in "
+            "case the library is incomplete, nothing is removed from MDBList".format(
+                category, len(gone), len(known), threshold
+            ),
+            level=xbmc.LOGINFO,
+        )
+    elif gone:
+        sync_state.merge_known_items(category, {}, gone)
+        xbmc.log(
+            "MDBList Sync: {} - {} items are no longer in the library; MDBList keeps them".format(category, len(gone)),
+            level=xbmc.LOGINFO,
+        )
 
     if to_add:
         push_add(to_add)
@@ -215,7 +265,6 @@ def diff_and_reconcile(category, current_items, push_add, push_remove, value_cha
     pushed_remove = 0
     skipped_remove = 0
     if to_remove:
-        threshold = max(REMOVAL_MIN_BATCH, int(len(known) * REMOVAL_MAX_FRACTION))
         if not allow_remove:
             # Routine, not suspicious -- this call site's trigger (scan/clean
             # finished, service start) simply never removes, by policy.

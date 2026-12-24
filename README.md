@@ -134,6 +134,7 @@ All three are configured under **Settings > Sync**, and are off by default:
 - **Watched status**: any local watched/unwatched change (native Kodi "mark as watched", another addon, or this addon's own scrobbling) fires immediately via Kodi's `VideoLibrary.OnUpdate` notification.
 - **Ratings**: Kodi's native rating UI does not reliably announce a change the way marking watched does, so ratings are instead caught by a lightweight local poll every 2 minutes (a cheap query -- just item ids and rating values, nothing else).
 - **Library/collection**: pushed and reconciled (additions and removals) whenever the Kodi library scan finishes, on the periodic full sync, or on manual "Sync now".
+- **Deleted titles**: removing a title from the Kodi library, or replacing its file, leaves its watched status and rating on MDBList; only the collection follows what's in the library. Marking it unwatched, or clearing its rating, while it's in the library does remove it from MDBList.
 
 ### How changes reach Kodi (pull)
 
