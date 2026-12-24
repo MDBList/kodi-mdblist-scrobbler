@@ -68,7 +68,7 @@ def push(snapshot, allow_remove=False):
     current = _current_rated_items(snapshot)
     return sync_payload.diff_and_reconcile(
         CATEGORY, current, _push_add, _push_remove, value_changed=_rating_changed, allow_remove=allow_remove,
-        find_in_library=lambda item: library_snapshot.find_known_item(snapshot, item),
+        find_in_library=lambda item: library_snapshot.find_known_item(snapshot, item), keep_deleted=True,
     )
 
 

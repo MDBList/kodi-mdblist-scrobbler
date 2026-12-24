@@ -167,22 +167,14 @@ def push_items_remove(category, endpoint, items):
         _persist_removed_chunk(category, batch)
 
 
-def _cleared_in_library(record, current_items):
-    """Whether a remembered item was unwatched/unrated in the library, rather
-    than deleted from it (record None). An item found there that is still
-    watched/rated, under another key (e.g. its metadata gained an id), wasn't
-    cleared."""
-    if not record:
-        return False
+def _library_key_of(record):
     if record["dbtype"] == "movie":
-        key = library_snapshot.canonical_movie_key(record["ids"])
-    else:
-        key = library_snapshot.canonical_episode_key(record["show_ids"], record["season"], record["episode"])
-    return key not in current_items
+        return library_snapshot.canonical_movie_key(record["ids"])
+    return library_snapshot.canonical_episode_key(record["show_ids"], record["season"], record["episode"])
 
 
 def diff_and_reconcile(category, current_items, push_add, push_remove, value_changed=None, allow_remove=False,
-                       find_in_library=None):
+                       find_in_library=None, keep_deleted=False):
     """Shared push+reconcile skeleton used by watched_sync/ratings_sync/
     collection_sync's push(): diff `current_items` (key -> item) against
     sync_state's known_items for `category`, call push_add(items)/
@@ -213,12 +205,15 @@ def diff_and_reconcile(category, current_items, push_add, push_remove, value_cha
     pushes it normally.
 
     `find_in_library(known_item)` -- optional -- returns the item's library
-    record, or None. Given (watched, ratings), an item that's gone from the
-    library is never removed from MDBList: deleting a file doesn't undo having
-    watched or rated it. It's dropped from sync state instead, on every
+    record, matched by any of its ids, or None. An item still current under
+    another key (e.g. its metadata gained a TMDb id) is the same title: its
+    old key is only forgotten, never removed.
+
+    `keep_deleted` -- for watched and ratings: an item that's gone from the
+    library is never removed from MDBList, as deleting a file doesn't undo
+    having watched or rated it. It's dropped from sync state instead, on every
     trigger, so a new copy added later without the watch isn't taken for an
-    unwatch. Not given (collection), an item gone from the library is a
-    removal.
+    unwatch. False (collection), an item gone from the library is a removal.
 
     push_add/push_remove are expected to persist each pushed chunk's
     known-items state as they go (see push_items/push_items_remove above),
@@ -232,14 +227,20 @@ def diff_and_reconcile(category, current_items, push_add, push_remove, value_cha
         to_add = [item for key, item in current_items.items() if key not in known]
 
     threshold = max(REMOVAL_MIN_BATCH, int(len(known) * REMOVAL_MAX_FRACTION))
-    to_remove, gone = [], []
+    to_remove, gone, rekeyed = [], [], []
     for key, item in known.items():
         if key in current_items:
             continue
-        if find_in_library and not _cleared_in_library(find_in_library(item), current_items):
+        record = find_in_library(item) if find_in_library else None
+        if record and _library_key_of(record) in current_items:
+            rekeyed.append(key)
+        elif not record and keep_deleted:
             gone.append(key)
         else:
             to_remove.append(item)
+
+    if rekeyed:
+        sync_state.merge_known_items(category, {}, rekeyed)
 
     if len(gone) > threshold:
         # Nothing is sent to MDBList either way. This many may just mean an

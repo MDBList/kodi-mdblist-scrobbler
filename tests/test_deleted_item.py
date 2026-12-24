@@ -90,11 +90,31 @@ class DeletedItemTests(unittest.TestCase):
         self.assertEqual(self.removals, [])
         self.assertEqual(len(self.known["watched"]), 10)
 
-    def test_still_watched_under_another_key_is_not_removed(self):
-        self.known["watched"]["movie:imdb:tt1"] = {"type": "movie", "ids": {"imdb": "tt1"}, "watched_at": None}
-        watched_sync.push(_snapshot(_movie(1, imdb="tt1")), allow_remove=True)
-        self.assertEqual(self.removals, [])
-        self.assertEqual(set(self.known["watched"]), {"movie:tmdb:1"})
+    def test_title_that_gains_a_tmdb_id_is_not_removed(self):
+        # The new id changes its key (Jellyfin issue #8)
+        for module in (watched_sync, ratings_sync, collection_sync):
+            with self.subTest(module=module.CATEGORY):
+                self.known[module.CATEGORY]["movie:imdb:tt1"] = {"type": "movie", "ids": {"imdb": "tt1"}}
+                module.push(_snapshot(_movie(1, imdb="tt1")), allow_remove=True)
+                self.assertEqual(self.removals, [])
+                self.assertEqual(set(self.known[module.CATEGORY]), {"movie:tmdb:1"})
+
+    def test_show_that_gains_a_tmdb_id_keeps_every_episode(self):
+        # More episodes than the removal limit lets through
+        records = [dict(_episode(n), show_ids={"tvdb": 7, "tmdb": 1399}) for n in range(1, 41)]
+        snapshot = _snapshot(*records)
+        for record in records:
+            snapshot["episode"]["tvdb:7:1:{}".format(record["episode"])] = record
+        for module in (watched_sync, ratings_sync, collection_sync):
+            with self.subTest(module=module.CATEGORY):
+                for n in range(1, 41):
+                    self.known[module.CATEGORY]["episode:tvdb:7:1:{}".format(n)] = {
+                        "type": "episode", "show_ids": {"tvdb": 7}, "season": 1, "episode": n}
+                result = module.push(snapshot, allow_remove=True)
+                self.assertEqual(result, {"pushed_add": 40, "pushed_remove": 0, "skipped_remove": 0})
+                self.assertEqual(self.removals, [])
+                self.assertEqual(set(self.known[module.CATEGORY]),
+                                 {"episode:tmdb:1399:1:{}".format(n) for n in range(1, 41)})
 
     def test_most_of_the_library_missing_keeps_the_state(self):
         movies = [_movie(n) for n in range(1, 41)]

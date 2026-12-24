@@ -125,7 +125,7 @@ def push(snapshot, allow_remove=False):
     current = _current_watched_items(snapshot, sync_state.get_known_items(CATEGORY))
     return sync_payload.diff_and_reconcile(
         CATEGORY, current, _push_add, _push_remove, value_changed=_watched_at_changed, allow_remove=allow_remove,
-        find_in_library=lambda item: library_snapshot.find_known_item(snapshot, item),
+        find_in_library=lambda item: library_snapshot.find_known_item(snapshot, item), keep_deleted=True,
     )
 
 
