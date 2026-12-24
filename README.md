@@ -88,7 +88,7 @@ The following examples provide the usual structure which will be used for sendin
   },
   "progress": 0.0,
   "app_name": "Kodi (MDBList add-on)",
-  "app_version": "1.3.19"
+  "app_version": "1.3.20"
 }
 ```
 
@@ -109,7 +109,7 @@ The following examples provide the usual structure which will be used for sendin
   },
   "progress": 0.0,
   "app_name": "Kodi (MDBList add-on)",
-  "app_version": "1.3.19"
+  "app_version": "1.3.20"
 }
 ```
 

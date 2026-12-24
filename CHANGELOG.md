@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.20] - 2026-12-25
+
+* Deleting a title from Kodi, or replacing its file, no longer removes its watched status and rating from MDBList. Only the collection follows what's in your library.
+* A title whose metadata gains an id, such as a TMDb id, is no longer removed from MDBList.
+* Starting a watched title again and stopping partway is no longer sent to MDBList as a new watch.
+* Rated episodes are now sent with their own TMDb/TVDB ids, so MDBList rates the right episode where your library numbers them differently from TMDb.
+* A sync state file that can't be read is no longer replaced by an empty one.
+
 ## [1.3.19] - 2026-12-23
 
 * Fixed one watched or rating change Kodi refused making the next sync re-check everything, which could unwatch titles MDBList doesn't list and undo rating changes not sent to MDBList yet. Only that item is tried again now.
