@@ -9,7 +9,8 @@ import json
 import unittest
 from unittest import mock
 
-from resources.lib import collection_sync, main_monitor, ratings_sync, sync_payload, sync_state, watched_sync
+from resources.lib import (
+    collection_sync, live_sync, main_monitor, ratings_sync, sync_orchestrator, sync_payload, sync_state, watched_sync)
 
 
 def _movie(tmdb, playcount=1, rating=8, **ids):
@@ -100,6 +101,7 @@ class DeletedItemTests(unittest.TestCase):
         watched_sync.push(_snapshot(*movies))
         left = _snapshot(_movie(1, playcount=0), *movies[1:20])
         self.assertEqual(watched_sync.push(left, allow_remove=True)["skipped_remove"], 1)
+        self.assertNotIn("removal_pending", self.known["watched"]["movie:tmdb:1"])
         self.assertEqual(self.removals, [])
         # Gone for longer than an outage: deleted, and holds nothing back
         for item in self.known["watched"].values():
@@ -195,6 +197,24 @@ class DeletedItemTests(unittest.TestCase):
                 self.assertEqual(module.push_single(_movie(1, playcount=0, rating=0), added=True), {})
                 self.assertEqual(self.removals, [])
                 self.assertEqual(self.known[module.CATEGORY], {})
+
+    def test_file_replaced_while_a_sync_runs_is_not_an_unwatch(self):
+        # Never seen missing, and its notification finds the lock held
+        replaced = dict(_movie(1, playcount=0, rating=0), dbid=99)
+        with mock.patch.object(live_sync, "_bool_setting", return_value=True), sync_orchestrator.try_lock():
+            live_sync.handle_library_update("movie", 99, added=True)
+        for module in (watched_sync, ratings_sync):
+            with self.subTest(module=module.CATEGORY):
+                module.push(_snapshot(_movie(1), _movie(2)))
+                # Not in the library as this run read it: stays noted
+                sync_orchestrator._forget_replaced(module.CATEGORY, _snapshot(_movie(2)))
+                self.assertEqual(len(self.known[module.CATEGORY]), 2)
+                snapshot = _snapshot(replaced, _movie(2))
+                sync_orchestrator._forget_replaced(module.CATEGORY, snapshot)
+                module.push(snapshot, allow_remove=True)
+                self.assertEqual(set(self.known[module.CATEGORY]), {"movie:tmdb:2"})
+                self.assertEqual(sync_orchestrator._added[module.CATEGORY], set())
+        self.assertEqual(self.removals, [])
 
     def test_unwatching_live_still_removes(self):
         for module in (watched_sync, ratings_sync):

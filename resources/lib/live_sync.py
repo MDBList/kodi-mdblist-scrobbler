@@ -82,6 +82,8 @@ def handle_library_update(dbtype, dbid, added=False):
             # rather than echo it straight back. Held for this whole block,
             # not just checked once, so a sync that starts mid-operation is
             # caught too, not just one already running at entry.
+            if added:
+                sync_orchestrator.note_added(dbtype, dbid)
             return
 
         record = _movie_record(dbid) if dbtype == "movie" else _episode_record(dbid)

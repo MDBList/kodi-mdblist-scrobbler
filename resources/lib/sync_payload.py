@@ -314,6 +314,11 @@ def diff_and_reconcile(category, current_items, push_add, push_remove, value_cha
     known_count = len(known) - missing["long_gone"]
     threshold = max(REMOVAL_MIN_BATCH, int(known_count * REMOVAL_MAX_FRACTION))
 
+    if missing["recently_gone"] > threshold:
+        # Part of the library may be offline: an item that only matches
+        # another, unwatched copy wasn't cleared (see below)
+        missing["marked"] = {k: v for k, v in missing["marked"].items() if not v.get("removal_pending")}
+
     if missing["marked"] or missing["forget"]:
         sync_state.merge_known_items(category, missing["marked"], missing["forget"])
     if missing["newly_gone"]:
