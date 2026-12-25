@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.21] - 2026-12-25
+
+* Fixed a rating given after playback being lost without a message, and the next playlist item possibly not being scrobbled, when the add-on's sync data file couldn't be read or written, for example while a backup had it locked.
+* In the same case, checking MDBList for changes no longer stops with an error, and a sync that worked is still shown as complete.
+* Disconnecting now clears the old account's sync data even if the file can't be read.
+
 ## [1.3.20] - 2026-12-25
 
 * Deleting a title from Kodi, or replacing its file, no longer removes its watched status and rating from MDBList. Only the collection follows what's in your library.
