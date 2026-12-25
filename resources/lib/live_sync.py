@@ -97,6 +97,6 @@ def handle_library_update(dbtype, dbid, added=False):
                 ratings_sync.push_single(record, added=added)
         except MDBListApiError as exception:
             xbmc.log("MDBList Sync: live push failed - {}".format(exception), level=xbmc.LOGDEBUG)
-        except sync_state.SyncStateUnreadable as exception:
+        except sync_state.SyncStateError as exception:
             # The next full sync sends this change
             xbmc.log("MDBList Sync: live push failed - {}".format(exception), level=xbmc.LOGWARNING)

@@ -115,7 +115,11 @@ def _set_setting(setting_id, value):
 
 
 def _record_summary(summary):
-    sync_state.set_last_sync_summary(summary)
+    try:
+        sync_state.set_last_sync_summary(summary)
+    except sync_state.SyncStateError as exception:
+        # The sync itself worked
+        xbmc.log("MDBList Sync: run summary not saved - {}".format(exception), level=xbmc.LOGWARNING)
     xbmc.log("MDBList Sync: run complete - {}".format(summary), level=xbmc.LOGDEBUG)
     try:
         _addon().setSettingString("sync_last_run", _summary_text(summary))
@@ -234,7 +238,7 @@ def run(notify=False, allow_remove=False):
 
             if collection_enabled:
                 summary["collection_push"] = collection_sync.push(snapshot, allow_remove=allow_remove)
-        except (MDBListApiError, JSONRPCError, sync_state.SyncStateUnreadable) as exception:
+        except (MDBListApiError, JSONRPCError, sync_state.SyncStateError) as exception:
             xbmc.log("MDBList Sync: run failed - {}".format(exception), level=xbmc.LOGERROR)
             if notify:
                 _notify("Sync failed: {}".format(str(exception)[:60]), error=True)
@@ -307,7 +311,7 @@ def check_activity(notify=False):
                 summary["watched_pull"] = watched_sync.pull(snapshot, server_time, trusted=False)
             if ratings_changed:
                 summary["ratings_pull"] = ratings_sync.pull(snapshot, server_time)
-        except (MDBListApiError, JSONRPCError, sync_state.SyncStateUnreadable) as exception:
+        except (MDBListApiError, JSONRPCError, sync_state.SyncStateError) as exception:
             xbmc.log("MDBList Sync: activity-triggered pull failed - {}".format(exception), level=xbmc.LOGERROR)
             if notify:
                 _notify("Sync failed: {}".format(str(exception)[:60]), error=True)
@@ -322,6 +326,10 @@ def check_activity(notify=False):
             _notify("Sync complete")
 
         return summary
+    except sync_state.SyncStateError as exception:
+        # The watermark couldn't be read or saved: the next check tries again
+        xbmc.log("MDBList Sync: activity check failed - {}".format(exception), level=xbmc.LOGWARNING)
+        return None
     finally:
         _lock.release()
 
@@ -350,7 +358,7 @@ def check_ratings_local(notify=False):
             # never remove, only push new/changed ratings.
             _forget_replaced("ratings", snapshot)
             result = ratings_sync.push(snapshot, allow_remove=False)
-        except (MDBListApiError, JSONRPCError, sync_state.SyncStateUnreadable) as exception:
+        except (MDBListApiError, JSONRPCError, sync_state.SyncStateError) as exception:
             xbmc.log("MDBList Sync: local ratings push failed - {}".format(exception), level=xbmc.LOGERROR)
             if notify:
                 _notify("Sync failed: {}".format(str(exception)[:60]), error=True)

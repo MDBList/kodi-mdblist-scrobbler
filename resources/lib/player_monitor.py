@@ -7,7 +7,7 @@ import xbmc
 import xbmcaddon
 import xbmcgui
 
-from resources.lib import oauth, ratings_sync, sync_orchestrator
+from resources.lib import oauth, ratings_sync, sync_orchestrator, sync_state
 from resources.lib.mdblist_api import MDBListApiError, parse_retry_after
 from resources.lib.timer import Timer
 from resources.lib.utils import jsonrpc_request, fix_unique_ids, request_error
@@ -763,6 +763,12 @@ class PlayerMonitor(xbmc.Player):
             except MDBListApiError as exception:
                 xbmc.log("MDBList Scrobbler: MDBList rating request failed - {}".format(str(exception)), level=xbmc.LOGERROR)
                 self.rating_save_error = "MDBList request failed"
+                return False
+            except sync_state.SyncStateError as exception:
+                # Must not end the player callback: the next playlist item
+                # is set up after this
+                xbmc.log("MDBList Scrobbler: MDBList rating not saved - {}".format(exception), level=xbmc.LOGERROR)
+                self.rating_save_error = "sync data can't be accessed, try again"
                 return False
 
     def prompt_for_rating(self, playback_event: str):

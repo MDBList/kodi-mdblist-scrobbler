@@ -24,7 +24,11 @@ _READ_ATTEMPTS = 3
 _READ_RETRY_SECONDS = 0.2
 
 
-class SyncStateUnreadable(Exception):
+class SyncStateError(Exception):
+    """The state file couldn't be read or written. Callers catch this one."""
+
+
+class SyncStateUnreadable(SyncStateError):
     """The state file is there but couldn't be read. Starting over from an
     empty state instead would be written over the real one by the next
     change, losing what was synced: an unwatch or un-rate not sent yet would
@@ -68,15 +72,19 @@ def _move_aside(path):
 
 def _write(data):
     path = _state_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     # Write to a temp file then atomically replace -- a reader never sees a
     # partially-written file, even one that doesn't hold _lock (this module's
     # own lock only protects callers within this process; NotifyAll-based
     # "Sync now" keeps every writer in this same process -- see script.py).
     tmp_path = path + ".tmp"
-    with open(tmp_path, "w") as f:
-        json.dump(data, f)
-    os.replace(tmp_path, path)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp_path, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp_path, path)
+    except OSError as exception:
+        # E.g. disk full, or on Windows a file another program holds open
+        raise SyncStateError("Couldn't write {}: {}".format(path, exception)) from exception
 
 
 def _update(mutate):
@@ -236,13 +244,21 @@ def reset_all():
     which MDBList account is linked. Called on disconnect so a later
     reconnect (same or a different MDBList account) starts from a clean
     full resync instead of diffing/pulling against the previous account's
-    leftover baseline."""
-    def mutate(data):
+    leftover baseline.
+
+    Unlike every other change, this one starts from an empty state if the
+    file can't be read: it's a wipe anyway, and keeping the old account's
+    state would keep titles already synced from the next account."""
+    with _lock:
+        try:
+            data = _load()
+        except SyncStateUnreadable:
+            data = {}
         for category in ("watched", "ratings", "collection"):
             data.pop(category, None)
         data.pop("last_activities_seen", None)
         data.pop("last_run", None)
-    _update(mutate)
+        _write(data)
 
 
 def get_migration_done(name: str):
