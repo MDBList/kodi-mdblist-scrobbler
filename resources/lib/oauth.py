@@ -86,7 +86,7 @@ def clear_tokens():
 def _try_refresh():
     refresh_tok = get_refresh_token()
     if not refresh_tok:
-        return False
+        return
     try:
         r = requests.post(TOKEN_URL, data={
             "grant_type": "refresh_token",
@@ -95,13 +95,19 @@ def _try_refresh():
         }, timeout=REQUEST_TIMEOUT)
         data = r.json()
         if data.get("access_token"):
+            if get_refresh_token() != refresh_tok:
+                # Disconnected, or another account was linked, meanwhile
+                return
             expires_at = time.time() + data.get("expires_in", 2592000)
             save_tokens(data["access_token"], data.get("refresh_token", refresh_tok), expires_at)
             xbmc.log("MDBList Scrobbler: OAuth token refreshed", level=xbmc.LOGDEBUG)
-            return True
+        elif data.get("error") and get_refresh_token() == refresh_tok:
+            # Kept, as changes not sent yet are for this account
+            _addon().setSettingString("oauth_status", "Login expired - disconnect and connect again")
+            xbmc.log("MDBList Scrobbler: MDBList didn't renew the login ({}), disconnect and connect again".format(
+                data["error"]), level=xbmc.LOGERROR)
     except Exception as e:
         xbmc.log("MDBList Scrobbler: Token refresh failed - {}".format(request_error(e)), level=xbmc.LOGERROR)
-    return False
 
 
 def ensure_valid_token():
@@ -115,8 +121,8 @@ def ensure_valid_token():
     except (ValueError, TypeError):
         expires_at = 0.0
     if expires_at and time.time() > expires_at - 300:
-        if _try_refresh():
-            access_token = _load_tokens().get("access_token", "")
+        _try_refresh()
+        access_token = get_access_token()
     return access_token
 
 
