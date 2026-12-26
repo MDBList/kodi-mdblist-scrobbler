@@ -81,12 +81,12 @@ class ResumeTestCase(unittest.TestCase):
 
 
 class PullTests(ResumeTestCase):
-    def test_only_the_resume_point_is_set(self):
+    def test_only_the_resume_point_and_date_are_set(self):
         # Last played at 11:59 UTC
         self.movies, self.episodes = [movie(lastplayed="2026-12-10 13:59:00")], [episode(1), episode(2)]
         self.assertEqual(self.pull(MOVIE, EPISODE), 2)
         self.assertEqual(self.writes, [
-            {"movieid": 1, "resume": {"position": 2400, "total": 6000}}, {"episodeid": 2, "resume": {"position": 2400, "total": 6000}}])
+            {"movieid": 1, "resume": {"position": 2400, "total": 6000}, "lastplayed": "2026-12-10 14:00:00"}, {"episodeid": 2, "resume": {"position": 2400, "total": 6000}, "lastplayed": "2026-12-10 14:00:00"}])
 
     def test_the_length_a_resume_point_has_goes_before_the_scraped_one(self):
         self.movies = [movie(resume={"position": 600, "total": 5000})]

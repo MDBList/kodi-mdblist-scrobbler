@@ -1,6 +1,6 @@
 """Pulls the positions titles were paused at on other devices (opt-in). Apart
-from the watched and ratings sync: it only ever sets the resume point of an
-unwatched title, and remembers nothing. Sending them is scrobbling's job."""
+from the watched and ratings sync: it only ever sets the resume point and
+date of an unwatched title, and remembers nothing. Sending them is scrobbling's job."""
 import collections
 
 import xbmc
@@ -8,7 +8,7 @@ import xbmc
 from resources.lib import mdblist_api
 from resources.lib.mdblist_api import MDBListApiError
 from resources.lib.sync_core import TitleIndex
-from resources.lib.utils import JSONRPCError, jsonrpc_request, local_time_to_utc_iso
+from resources.lib.utils import JSONRPCError, jsonrpc_request, local_time_to_utc_iso, utc_iso_to_local_time
 
 # Kodi's own default for keeping a position. Without it, a title only sampled
 # here would come back from MDBList, which keeps any position.
@@ -66,7 +66,9 @@ def _set(record, progress, paused_at):
         return False
     if abs(100 * _number(resume.get("position")) / total - progress) <= TOLERANCE:
         return False
-    jsonrpc_request("VideoLibrary.Set{}Details".format(name), dict(item, resume={"position": position, "total": total}))
+    # As if paused here: lists of what's in progress are sorted by the date
+    jsonrpc_request("VideoLibrary.Set{}Details".format(name), dict(
+        item, resume={"position": position, "total": total}, lastplayed=utc_iso_to_local_time(paused_at)))
     return True
 
 
