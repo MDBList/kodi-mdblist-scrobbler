@@ -42,8 +42,11 @@ def _load_tokens():
 def _write_tokens(data):
     path = _token_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
+    # Replaced whole: a write cut short by a power loss, or read halfway, would
+    # lose the login
+    with open(path + ".tmp", "w") as f:
         json.dump(data, f)
+    os.replace(path + ".tmp", path)
 
 
 def is_connected():

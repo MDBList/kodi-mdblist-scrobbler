@@ -67,6 +67,13 @@ class LoginRenewalTests(unittest.TestCase):
         oauth.save_tokens("a", "r", 1)
         self.assertEqual((oauth.ensure_valid_token(), oauth.get_refresh_token()), ("other", "other-r"))
 
+    def test_a_login_is_kept_when_saving_a_new_one_is_interrupted(self):
+        # E.g. the device loses power
+        oauth.save_tokens("a", "r", time.time() + 3600)
+        with mock.patch.object(oauth.json, "dump", side_effect=OSError), self.assertRaises(OSError):
+            oauth.save_tokens("a2", "r2", time.time() + 3600)
+        self.assertEqual((oauth.get_access_token(), oauth.get_refresh_token()), ("a", "r"))
+
 
 if __name__ == "__main__":
     unittest.main()
