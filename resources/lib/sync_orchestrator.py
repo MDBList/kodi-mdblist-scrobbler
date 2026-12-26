@@ -1,15 +1,23 @@
 import contextlib
 import threading
+import time
 
 import xbmc
 import xbmcaddon
 import xbmcgui
 
-from resources.lib import collection_sync, library_snapshot, sync_state, title_sync
+from resources.lib import collection_sync, library_snapshot, mdblist_api, sync_state, title_sync
 from resources.lib.mdblist_api import MDBListApiError, fetch_last_activities
 from resources.lib.utils import JSONRPCError
 
 _lock = threading.Lock()
+
+# Something can add titles one by one, with a scan for each: those within this
+# time are synced together
+SCAN_SYNC_INTERVAL_SECONDS = 600
+FULL_SYNC_INTERVAL_SECONDS = 24 * 3600
+_scanned = False  # whether the library was scanned since the last full run
+_next_scan_sync = 0.0
 
 CATEGORIES = ("watched", "ratings", "collection")
 
@@ -88,7 +96,7 @@ def _sync_titles(category, snapshot, server_time, reads, summary):
     return True
 
 
-def run(notify=False, allow_remove=False):
+def run(notify=False, allow_remove=False, after_scan=False):
     """Full run: watched and ratings both ways (see title_sync), collection
     push-only. Rebuilds the local library snapshot unconditionally, so this is
     the expensive path. Safe to call from multiple trigger points (library
@@ -97,84 +105,125 @@ def run(notify=False, allow_remove=False):
 
     allow_remove: whether items gone from the library may be removed from the
     collection -- see sync_payload.diff_and_reconcile. Defaults to False; only
-    main_monitor's 24h timer and manual "Sync now" pass True. Watched and
-    ratings don't need it: nothing gone from the library changes those."""
+    the daily full sync and manual "Sync now" pass True. Watched and
+    ratings don't need it: nothing gone from the library changes those.
+
+    after_scan: only when the library was scanned and that isn't synced yet, and
+    not too soon after the last such run -- see library_scanned."""
+    global _next_scan_sync
     if not _lock.acquire(blocking=False):
         xbmc.log("MDBList Sync: run already in progress, skipping", level=xbmc.LOGDEBUG)
+        if notify:
+            _notify("A sync is already running")
         return None
 
     try:
-        watched_enabled = _bool_setting("sync.watched.enabled")
-        ratings_enabled = _bool_setting("sync.ratings.enabled")
-        collection_enabled = _bool_setting("sync.collection.enabled")
-
-        if not (watched_enabled or ratings_enabled or collection_enabled):
-            xbmc.log("MDBList Sync: nothing enabled, skipping run", level=xbmc.LOGDEBUG)
-            if notify:
-                _notify("Nothing to sync - enable Sync settings first")
-            return None
-
-        summary = {}
-
-        try:
-            # snapshot/server_time fetch live inside this try: a failed Kodi
-            # library query must abort the whole run rather than let
-            # diff-based reconciliation treat an incomplete snapshot as "the
-            # library is empty" and push bulk removals.
-            # Reading every file's streamdetails is slow on a big library (and
-            # holds _lock meanwhile), so media info is opt-in
-            snapshot = library_snapshot.build_snapshot(
-                include_media=collection_enabled and _bool_setting("sync.collection.media")
-            )
-
-            # A successful-but-empty JSON-RPC response (library not yet loaded,
-            # video DB just reset) isn't a JSONRPCError, but next to a
-            # remembered collection it's never a real user action: treated as
-            # an RPC failure, or a small collection would be removed whole.
-            has_local_media = any(True for _ in library_snapshot.iter_movies(snapshot)) or \
-                any(True for _ in library_snapshot.iter_episodes(snapshot))
-            if not has_local_media and sync_state.get_known_items("collection"):
-                xbmc.log(
-                    "MDBList Sync: run aborted - Kodi library snapshot is empty but remote state is not; "
-                    "treating as an unreliable read rather than a real removal", level=xbmc.LOGERROR
-                )
-                # Surfaced unconditionally, not gated on `notify` -- a run
-                # that silently did nothing at all is the one outcome the
-                # user must be able to notice even from a background timer
-                # run, same reasoning as the skipped-removal note in
-                # _summary_text below.
-                _set_setting(
-                    "sync_last_run",
-                    "sync skipped - local library looks empty ({})".format(xbmc.getInfoLabel("System.Time")),
-                )
-                if notify:
-                    _notify("Sync skipped: local library looks empty", error=True)
+        if after_scan:
+            if not _scanned or time.monotonic() < _next_scan_sync:
                 return None
-
-            # A server-provided watermark rather than the device's own clock,
-            # which can drift and under-cover the next incremental window.
-            # Fetched once per run and reused for both pulls below.
-            server_time, reads = fetch_last_activities().get("server_time"), title_sync.Reads()
-
-            for category, enabled in ((title_sync.WATCHED, watched_enabled), (title_sync.RATINGS, ratings_enabled)):
-                if enabled:
-                    _sync_titles(category, snapshot, server_time, reads, summary)
-
-            if collection_enabled:
-                summary["collection_push"] = collection_sync.push(snapshot, allow_remove=allow_remove)
-        except (MDBListApiError, JSONRPCError, sync_state.SyncStateError) as exception:
-            xbmc.log("MDBList Sync: run failed - {}".format(exception), level=xbmc.LOGERROR)
-            if notify:
-                _notify("Sync failed: {}".format(str(exception)[:60]), error=True)
-            return None
-
-        _record_summary(summary)
-        if notify:
-            _notify("Sync complete")
-
-        return summary
+            _next_scan_sync = time.monotonic() + SCAN_SYNC_INTERVAL_SECONDS
+        return _run_locked(notify, allow_remove)
     finally:
         _lock.release()
+
+
+def _run_locked(notify, allow_remove):
+    """run(), for a caller that holds _lock."""
+    global _scanned
+    _scanned = False
+
+    watched_enabled = _bool_setting("sync.watched.enabled")
+    ratings_enabled = _bool_setting("sync.ratings.enabled")
+    collection_enabled = _bool_setting("sync.collection.enabled")
+
+    if not (watched_enabled or ratings_enabled or collection_enabled):
+        xbmc.log("MDBList Sync: nothing enabled, skipping run", level=xbmc.LOGDEBUG)
+        if notify:
+            _notify("Nothing to sync - enable Sync settings first")
+        return None
+
+    summary = {}
+    if notify:
+        mdblist_api.forget_limit()
+
+    try:
+        # snapshot/server_time fetch live inside this try: a failed Kodi
+        # library query must abort the whole run rather than let
+        # diff-based reconciliation treat an incomplete snapshot as "the
+        # library is empty" and push bulk removals.
+        # Reading every file's streamdetails is slow on a big library (and
+        # holds _lock meanwhile), so media info is opt-in
+        snapshot = library_snapshot.build_snapshot(
+            include_media=collection_enabled and _bool_setting("sync.collection.media")
+        )
+
+        # A successful-but-empty JSON-RPC response (library not yet loaded,
+        # video DB just reset) isn't a JSONRPCError, but next to a
+        # remembered collection it's never a real user action: treated as
+        # an RPC failure, or a small collection would be removed whole.
+        has_local_media = any(True for _ in library_snapshot.iter_movies(snapshot)) or \
+            any(True for _ in library_snapshot.iter_episodes(snapshot))
+        if not has_local_media and sync_state.get_known_items("collection"):
+            xbmc.log(
+                "MDBList Sync: run aborted - Kodi library snapshot is empty but remote state is not; "
+                "treating as an unreliable read rather than a real removal", level=xbmc.LOGERROR
+            )
+            # Surfaced unconditionally, not gated on `notify` -- a run
+            # that silently did nothing at all is the one outcome the
+            # user must be able to notice even from a background timer
+            # run, same reasoning as the skipped-removal note in
+            # _summary_text below.
+            _set_setting(
+                "sync_last_run",
+                "sync skipped - local library looks empty ({})".format(xbmc.getInfoLabel("System.Time")),
+            )
+            if notify:
+                _notify("Sync skipped: local library looks empty", error=True)
+            return None
+
+        # A server-provided watermark rather than the device's own clock,
+        # which can drift and under-cover the next incremental window.
+        # Fetched once per run and reused for both pulls below.
+        server_time, reads = fetch_last_activities().get("server_time"), title_sync.Reads()
+
+        for category, enabled in ((title_sync.WATCHED, watched_enabled), (title_sync.RATINGS, ratings_enabled)):
+            if enabled:
+                _sync_titles(category, snapshot, server_time, reads, summary)
+
+        if collection_enabled:
+            summary["collection_push"] = collection_sync.push(snapshot, allow_remove=allow_remove)
+        if allow_remove:
+            sync_state.set_full_sync_at(time.time())
+    except (MDBListApiError, JSONRPCError, sync_state.SyncStateError) as exception:
+        xbmc.log("MDBList Sync: run failed - {}".format(exception), level=xbmc.LOGERROR)
+        if notify:
+            _notify("Sync failed: {}".format(str(exception)[:60]), error=True)
+        return None
+
+    _record_summary(summary)
+    if notify:
+        _notify("Sync complete")
+
+    return summary
+
+
+def _is_full_sync_due():
+    # Either way: a device without a clock of its own can start in the past
+    return abs(time.time() - sync_state.get_full_sync_at()) >= FULL_SYNC_INTERVAL_SECONDS
+
+
+def library_scanned():
+    """Syncs a scanned library: now, or by a later check_local when a run is in
+    progress or the last scan was synced only just now."""
+    global _scanned
+    _scanned = True
+    run_async(after_scan=True)
+
+
+def check_local():
+    """The frequent check of what changed in Kodi without it saying so."""
+    run(after_scan=True)
+    check_ratings_local()
 
 
 def _bucket_advanced(seen, current, keys):
@@ -186,9 +235,12 @@ def check_activity(notify=False):
     lightweight GET -- its own docstring recommends calling it first to
     decide which buckets changed) and only pay for the expensive library
     snapshot rebuild + pull when a relevant bucket actually advanced since
-    our last check. Independent of run() -- the slower full run still
-    happens on scan/periodic/manual, covering push and acting as a
-    reconciliation safety net for anything this misses."""
+    our last check.
+
+    Once a day it does a full run instead, as a safety net for anything this
+    misses, and to remove deleted titles from the collection. It goes by when
+    the last one finished, so also when Kodi is never on for a whole day; one
+    that fails or can't start is tried again by the next check."""
     if not _lock.acquire(blocking=False):
         xbmc.log("MDBList Sync: activity check skipped, a run is already in progress", level=xbmc.LOGDEBUG)
         return None
@@ -196,7 +248,7 @@ def check_activity(notify=False):
     try:
         watched_enabled = _bool_setting("sync.watched.enabled")
         ratings_enabled = _bool_setting("sync.ratings.enabled")
-        if not (watched_enabled or ratings_enabled):
+        if not (watched_enabled or ratings_enabled or _bool_setting("sync.collection.enabled")):
             return None
 
         try:
@@ -204,6 +256,9 @@ def check_activity(notify=False):
         except MDBListApiError as exception:
             xbmc.log("MDBList Sync: activity check failed - {}".format(exception), level=xbmc.LOGDEBUG)
             return None
+
+        if _is_full_sync_due() and not mdblist_api.is_limited():
+            return _run_locked(notify, allow_remove=True)
 
         seen = sync_state.get_last_activities_seen()
         # journal_at covers removals for both categories (it doesn't say which),
@@ -223,6 +278,10 @@ def check_activity(notify=False):
             # "seen" -- see the matching comment further down.
             sync_state.set_last_activities_seen(activities)
             xbmc.log("MDBList Sync: activity check found nothing new", level=xbmc.LOGDEBUG)
+            return None
+
+        if mdblist_api.is_limited():
+            xbmc.log("MDBList Sync: daily limit reached, a later check does this", level=xbmc.LOGDEBUG)
             return None
 
         snapshot = library_snapshot.build_snapshot()
@@ -276,6 +335,8 @@ def check_ratings_local(notify=False):
             snapshot = library_snapshot.build_ratings_snapshot()
             if not title_sync.has_rating_changes(snapshot):
                 return None
+            if mdblist_api.is_limited():
+                return None  # a later check does it
             summary = {}
             _sync_titles(title_sync.RATINGS, snapshot, fetch_last_activities().get("server_time"), title_sync.Reads(), summary)
         except (MDBListApiError, JSONRPCError, sync_state.SyncStateError) as exception:
@@ -314,8 +375,8 @@ def _summary_text(summary):
     return "{} ({})".format(", ".join(parts) or "no changes", datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 
-def run_async(notify=False, allow_remove=False):
-    thread = threading.Thread(target=run, kwargs={"notify": notify, "allow_remove": allow_remove})
+def run_async(notify=False, allow_remove=False, after_scan=False):
+    thread = threading.Thread(target=run, kwargs={"notify": notify, "allow_remove": allow_remove, "after_scan": after_scan})
     thread.daemon = True
     thread.start()
 
@@ -326,7 +387,7 @@ def check_activity_async(notify=False):
     thread.start()
 
 
-def check_ratings_local_async(notify=False):
-    thread = threading.Thread(target=check_ratings_local, kwargs={"notify": notify})
+def check_local_async():
+    thread = threading.Thread(target=check_local)
     thread.daemon = True
     thread.start()

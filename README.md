@@ -133,9 +133,10 @@ All three are configured under **Settings > Sync**, and are off by default:
 
 - **Watched status**: any local watched/unwatched change (native Kodi "mark as watched", another addon, or finishing a play) is sent right away.
 - **Ratings**: Kodi doesn't tell add-ons when a rating changes, so a lightweight local check looks for new and changed ones every 2 minutes.
-- **Library/collection**: pushed and reconciled (additions and removals) whenever the Kodi library scan finishes, on the periodic full sync, or on manual "Sync now".
+- **Library/collection**: additions are sent when a Kodi library scan finishes (at most every 10 minutes: scans in between are synced together). Titles deleted from Kodi are removed only by the daily full sync or "Sync now".
 - If MDBList rejects a watched change or rating in a batch, the add-on retries it once. A second rejection is logged and skipped. Rejected collection items are tried again by the daily sync or "Sync now", not after every library scan.
 - **If MDBList can't be reached**, the change is kept and sent by the next check, within about 10 minutes.
+- **If your MDBList account reached its daily API limit** (1000 calls for free accounts, shared by all apps, reset at midnight UTC), changes are kept and sent once it allows them again.
 - **Clearing a rating in Kodi** doesn't remove it from MDBList: it comes back to Kodi within a few minutes. Kodi doesn't tell add-ons that a rating was cleared, and also loses it when you refresh a title's information. To remove a rating, clear it on MDBList.
 - **Deleted titles**: removing a title from the Kodi library, or replacing its file, leaves its watched status and rating on MDBList; only the collection follows what's in the library.
 - Marking a title unwatched is sent only while Kodi is running with this add-on on. A new watch or rating given without it is picked up later.
@@ -143,7 +144,7 @@ All three are configured under **Settings > Sync**, and are off by default:
 ### How changes reach Kodi (pull)
 
 - A lightweight check against MDBList's activity feed runs every 10 minutes; if watched status or ratings actually changed remotely, the affected item(s) are pulled and applied to the Kodi library.
-- A full sync additionally runs once a day, on library scan, and on manual "Sync now".
+- A full sync additionally runs when Kodi starts, on library scan, and on manual "Sync now". Once 24 hours have passed since the last complete one, the 10-minute check does it, so it also happens on a device that's switched off every night.
 - A change Kodi refuses to save (e.g. its database is busy) is skipped with a warning in the log and tried again by the next sync. The rest of the sync carries on.
 - A title is unwatched or un-rated in Kodi only when it was removed on MDBList. If the add-on hasn't synced for more than 30 days, removals made in that time are missed.
 - A title added to the library gets the watch and rating it has on MDBList.

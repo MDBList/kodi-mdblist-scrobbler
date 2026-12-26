@@ -344,6 +344,10 @@ class SyncTestCase(unittest.TestCase):
             mock.patch.object(mdblist_api, "is_connected", lambda: world.connected),
             mock.patch.object(player_monitor, "is_connected", lambda: world.connected),
             mock.patch.object(title_sync.sync_payload, "_rejected", set()),
+            mock.patch.object(sync_orchestrator, "_scanned", False),
+            # A daily sync is a step of its own
+            mock.patch.object(sync_orchestrator, "_is_full_sync_due", return_value=False),
+            mock.patch.object(sync_orchestrator, "_next_scan_sync", 0.0),
         ]
         for module in (library_snapshot, title_sync):
             patches.append(mock.patch.object(module, "jsonrpc_request", lambda *args, **kwargs: world.kodi.request(*args, **kwargs)))

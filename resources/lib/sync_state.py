@@ -211,6 +211,20 @@ def set_last_sync_summary(summary: dict):
     _update(mutate)
 
 
+def get_full_sync_at():
+    """When the last full sync that also removes from the collection finished, 0
+    if never."""
+    with _lock:
+        at = _load().get("full_sync_at")
+        return at if isinstance(at, (int, float)) else 0
+
+
+def set_full_sync_at(at):
+    def mutate(data):
+        data["full_sync_at"] = at
+    _update(mutate)
+
+
 def reset_all():
     """Wipes all persisted sync state (cursors, known_items, the
     last_activities_seen watermark, and the last-run summary) -- port of
@@ -235,6 +249,7 @@ def reset_all():
             data.pop(category, None)
         data.pop("last_activities_seen", None)
         data.pop("last_run", None)
+        data.pop("full_sync_at", None)
         # A sync still running doesn't save what it read for the old account
         data["link"] = uuid.uuid4().hex
         _write(data)

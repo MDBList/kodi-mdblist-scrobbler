@@ -22,6 +22,8 @@ from resources.lib import (
     sync_state, title_sync, utils, watchlist_context)
 from tests.test_sync_scenarios import FakeKodi, SyncTestCase
 
+is_full_sync_due = sync_orchestrator._is_full_sync_due
+
 W1, W2, W3 = "2026-11-01T20:00:00Z", "2026-11-20T20:00:00Z", "2026-11-30T20:00:00Z"
 FIELDS = {"watched": "watched", "ratings": "rating"}
 
@@ -450,6 +452,59 @@ class KodiEventTests(SyncTestCase):
             self.assertEqual(self.ratings(world), (None, None))
 
 
+class DailySyncTests(SyncTestCase):
+    @contextlib.contextmanager
+    def daily_world(self):
+        """Its clock is self.clock, at first a day after the last full sync."""
+        self.clock = 1000000.0
+        with self.world(collection=True) as world, mock.patch.object(sync_orchestrator, "_is_full_sync_due", is_full_sync_due), \
+                mock.patch.object(sync_orchestrator.time, "time", lambda: self.clock):
+            world.add("a")
+            world.add("b", "heat")
+            sync_orchestrator.run(allow_remove=True)
+            world.kodi.update({"b": None})
+            self.clock += 24 * 3600
+            yield world
+
+    def test_the_check_does_the_full_sync_once_a_day(self):
+        with self.daily_world() as world:
+            self.clock -= 60
+            self.assertEqual(world.sync(sync_orchestrator.check_activity), [])
+            self.clock += 60
+            self.assertEqual(world.sync(sync_orchestrator.check_activity), ["uncollect 1"])
+            world.kodi.update({"a": None})
+            world.add("c", "s1e1")
+            self.clock += 600
+            self.assertEqual(world.sync(sync_orchestrator.check_activity), [])
+
+    def test_a_scan_does_not_count_as_the_daily_sync(self):
+        with self.daily_world() as world:
+            self.assertEqual(world.sync(sync_orchestrator.run), [])
+            self.assertEqual(world.sync(sync_orchestrator.check_activity), ["uncollect 1"])
+
+    def test_one_that_cannot_run_is_done_by_the_next_check(self):
+        with self.daily_world() as world:
+            with sync_orchestrator.try_lock():
+                self.assertEqual(world.sync(sync_orchestrator.check_activity), [])
+            with mock.patch.object(mdblist_api, "is_limited", return_value=True):
+                self.assertEqual(world.sync(sync_orchestrator.check_activity), [])
+            with world.offline():
+                self.assertEqual(world.sync(sync_orchestrator.check_activity), [])
+            self.assertEqual(world.sync(sync_orchestrator.check_activity), ["uncollect 1"])
+
+    def test_a_clock_that_was_ahead_does_not_stop_it(self):
+        with self.daily_world() as world:
+            self.clock -= 10 * 24 * 3600
+            self.assertEqual(world.sync(sync_orchestrator.check_activity), ["uncollect 1"])
+
+    def test_sync_now_says_when_a_sync_is_already_running(self):
+        with self.world(), mock.patch.object(sync_orchestrator, "_notify") as said, sync_orchestrator.try_lock():
+            sync_orchestrator.run()
+            said.assert_not_called()
+            sync_orchestrator.run(notify=True)
+            said.assert_called_once_with("A sync is already running")
+
+
 class ConnectedTests(SyncTestCase):
     def test_a_login_that_cannot_be_read_is_still_one(self):
         with tempfile.TemporaryDirectory() as directory, \
@@ -602,6 +657,37 @@ class EdgeCaseTests(SyncTestCase):
             world.sync()
             world.sync()
             self.assertEqual(world.mdblist.asked, ["movie tmdb 949"])  # for watched and rating both
+
+    def test_scans_close_together_are_synced_together_and_none_is_missed(self):
+        clock = [1000.0]
+        with self.world() as world, mock.patch.object(sync_orchestrator.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(sync_orchestrator, "run_async", sync_orchestrator.run), \
+                mock.patch.object(sync_orchestrator, "_sync_titles", wraps=sync_orchestrator._sync_titles) as synced:
+            def scan(name, title):
+                world.add(name, title, watched=W1)
+                sync_orchestrator.library_scanned()
+
+            scan("a", "matrix")
+            self.assertEqual(world.mdblist.sent, ["watch matrix"])
+            scan("b", "heat")
+            clock[0] += 590
+            scan("e", "s1e1")
+            sync_orchestrator.check_local()
+            self.assertEqual(world.mdblist.sent, ["watch matrix"])
+            clock[0] += 20
+            sync_orchestrator.check_local()
+            self.assertEqual(world.mdblist.sent, ["watch matrix", "watch heat", "watch s1e1"])
+            clock[0] += 1000
+            synced.reset_mock()
+            sync_orchestrator.check_local()  # nothing scanned since
+            synced.assert_not_called()
+
+            # One that ends during a run is synced after it
+            with sync_orchestrator.try_lock():
+                scan("f", "s1e2")
+            self.assertEqual(world.mdblist.sent[3:], [])
+            sync_orchestrator.check_local()
+            self.assertEqual(world.mdblist.sent[3:], ["watch s1e2"])
 
     def test_watched_and_ratings_share_what_one_run_reads(self):
         with self.world() as world:
