@@ -1,0 +1,26 @@
+name: Run tests
+
+# Called by the workflows that release a version, before they do.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install "kodistubs>=21.0.0" "requests>=2.32.5" pyqrcode pypng
+
+      - name: Run tests
+        run: python -m unittest tests/test_*.py
