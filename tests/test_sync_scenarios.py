@@ -262,8 +262,9 @@ class FakeKodi:
             item["rating"] = int(params["userrating"]) or None
         if "playcount" in params:
             played = params.get("lastplayed") or (item["watched"] or "")
-            # A resume point stays
-            self.set_watched(name, played.replace(" ", "T")[:19] + "Z" if params["playcount"] else None, item.get("resume"))
+            # A resume point stays, unless cleared too
+            resume = None if params.get("resume") == {"position": 0, "total": 0} else item.get("resume")
+            self.set_watched(name, played.replace(" ", "T")[:19] + "Z" if params["playcount"] else None, resume)
         return "OK"
 
 

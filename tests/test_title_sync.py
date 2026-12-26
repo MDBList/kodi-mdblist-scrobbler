@@ -50,6 +50,17 @@ def wait_for_worker():
     assert not live_sync._running
 
 
+class ResumePointTests(SyncTestCase):
+    def test_a_title_finished_elsewhere_has_nothing_left_to_continue(self):
+        for played, left in ((W1, None), (W3, W3)):  # before the watch, and since
+            with self.subTest(played=played), self.world() as world:
+                world.add("a", resume=played)
+                world.change("matrix", "watched", W2)
+                world.sync()
+                self.assertTrue(world.kodi.items["a"]["watched"])
+                self.assertEqual(world.kodi.items["a"]["resume"], left)
+
+
 class DuringSyncTests(SyncTestCase):
     def test_a_change_made_during_a_sync_is_kept_and_sent_on_the_next(self):
         for field, change, remote, sent in (("watched", W3, W2, "watch matrix"), ("watched", None, W2, "unwatch matrix"),

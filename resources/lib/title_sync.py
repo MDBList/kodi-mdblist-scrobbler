@@ -89,6 +89,9 @@ class _Library:
                 params = {"playcount": 0 if value is None else max(record.get("playcount") or 0, 1)}
                 if value:
                     params["lastplayed"] = utc_iso_to_local_time(value)
+                    if (record.get("resume_position") or 0) > 0 and (local_time_to_utc_iso(record.get("lastplayed")) or "")[:19] <= value[:19]:
+                        # Finished elsewhere: nothing left to continue here
+                        params["resume"] = {"position": 0, "total": 0}
             method = "VideoLibrary.SetMovieDetails" if record["dbtype"] == "movie" else "VideoLibrary.SetEpisodeDetails"
             jsonrpc_request(method, dict(params, **{record["dbtype"] + "id": record["dbid"]}))
         except JSONRPCError as exception:
