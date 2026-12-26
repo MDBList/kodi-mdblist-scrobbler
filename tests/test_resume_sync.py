@@ -66,7 +66,9 @@ class ResumeTestCase(unittest.TestCase):
         kind = "movie" if "Movie" in method else "episode"
         item = next(i for i in self.movies + self.episodes if i.get(kind + "id") == params[kind + "id"])
         if method.startswith("VideoLibrary.Get"):
-            return {kind + "details": item}
+            # Kodi gives the length it read from the file only along with the stream details
+            length = item["runtime"] or ("streamdetails" in params["properties"] and item.get("file_length")) or 0
+            return {kind + "details": dict(item, runtime=length)}
         if self.refuse:
             raise utils.JSONRPCError("refused")
         self.writes.append(params)
@@ -88,6 +90,11 @@ class PullTests(ResumeTestCase):
 
     def test_the_length_a_resume_point_has_goes_before_the_scraped_one(self):
         self.movies = [movie(resume={"position": 600, "total": 5000})]
+        self.assertEqual(self.pull(MOVIE), 1)
+        self.assertEqual(self.writes[0]["resume"], {"position": 2000, "total": 5000})
+
+    def test_the_length_can_be_known_only_from_the_file(self):
+        self.movies = [movie(runtime=0, file_length=5000)]
         self.assertEqual(self.pull(MOVIE), 1)
         self.assertEqual(self.writes[0]["resume"], {"position": 2000, "total": 5000})
 

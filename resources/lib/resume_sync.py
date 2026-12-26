@@ -16,7 +16,8 @@ MIN_POSITION_SECONDS = 180
 # In percent. Within it, it's most likely this device's own pause.
 TOLERANCE = 1
 
-_PROPERTIES = ["playcount", "lastplayed", "resume", "runtime"]
+# Without streamdetails, runtime is 0 when only the file says how long it is
+_PROPERTIES = ["playcount", "lastplayed", "resume", "runtime", "streamdetails"]
 
 
 def _title(kind, ids, season=None, episode=None, episode_ids=None, record=None):
