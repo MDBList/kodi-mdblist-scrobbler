@@ -35,6 +35,8 @@ END_MARGIN_REFRESHES = 6
 # ...or within this share of the runtime, whichever is larger: Kodi can
 # overstate the runtime of a recording or stream without an index
 END_MARGIN_FRACTION = 0.05
+# Skipping through a video is one seek, sent once there's no other for this long
+SEEK_QUIET_SECONDS = 3
 DEFAULT_BASE_URL = "https://api.mdblist.com"
 # Scrobble v2: a start or pause never marks watched; a stop at or past the
 # watched mark records the play at the stop time
@@ -55,6 +57,7 @@ class PlayerMonitor(xbmc.Player):
         self.settings = None
         self.interval_timer = None
         self.position_timer = None
+        self.seek_timer = None
         self.interval_paused_until = 0.0
         self.interval_skip_title = False
 
@@ -500,6 +503,11 @@ class PlayerMonitor(xbmc.Player):
         position_timer.start()
 
     def stop_interval_timer(self):
+        # What comes instead of a seek still held has the position too
+        if self.seek_timer:
+            self.seek_timer.stop()
+            self.seek_timer = None
+
         if self.position_timer:
             self.position_timer.stop()
             self.position_timer = None
@@ -510,13 +518,16 @@ class PlayerMonitor(xbmc.Player):
         self.interval_timer.stop()
         self.interval_timer = None
 
-    def update_time(self, from_timer=False):
+    def update_time(self, from_timer=False, seek_to=None):
         """Caches the position. from_timer: a periodic read, not one for a
         player event, which may come before onPlayBackStarted when Kodi
         restarts the same file (repeat-one, or listed twice in a playlist):
         a jump from the end back to the start is then the next play, and
         isn't taken for this one's position. A real seek back is read by
-        onPlayBackSeek."""
+        onPlayBackSeek.
+
+        seek_to: where a seek goes, in seconds. Kodi says so before its own
+        position has moved."""
         with self.position_lock:
             generation = self.playback_generation
         # Playback can end between the check and the reads (Kodi then raises):
@@ -526,7 +537,7 @@ class PlayerMonitor(xbmc.Player):
                 return
             playing_file = self.getPlayingFile()
             total_time = self.getTotalTime()
-            current_time = self.getTime()
+            current_time = self.getTime() if seek_to is None else seek_to
         except RuntimeError:
             return
         with self.position_lock:
@@ -834,6 +845,7 @@ class PlayerMonitor(xbmc.Player):
         if not self.video_info:
             return
 
+        self.update_time()
         self.send_request("resume")
         self.start_interval_timer()
 
@@ -861,17 +873,34 @@ class PlayerMonitor(xbmc.Player):
         self.video_info = {}
 
     def onPlayBackSeek(self, time: int, seekOffset: int):
-        if not self.video_info:
-            return
-
-        self.update_time()
-        self.send_request("seek")
+        self.hold_seek(time / 1000)
 
     def onPlayBackSeekChapter(self, chapter: int):
+        self.hold_seek()
+
+    def hold_seek(self, seek_to=None):
         if not self.video_info:
             return
 
-        self.update_time()
+        self.update_time(seek_to=seek_to)
+        if self.seek_timer:
+            self.seek_timer.stop()
+            self.seek_timer = None
+        if not self.interval_timer:
+            # Paused: resuming sends the position
+            return
+
+        timer = Timer(SEEK_QUIET_SECONDS, lambda: self.onSeekDone(timer))
+        self.seek_timer = timer
+        timer.start()
+
+    def onSeekDone(self, timer):
+        timer.stop()
+        if timer is not self.seek_timer or not self.video_info:
+            return
+
+        self.seek_timer = None
+        self.update_time(from_timer=True)
         self.send_request("seek")
 
     def onInterval(self, timer=None):

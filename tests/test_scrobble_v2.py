@@ -44,6 +44,44 @@ class ScrobbleV2Tests(unittest.TestCase):
             monitor.send_request(event)
         return posted, logs
 
+    def test_seeks_in_a_row_are_sent_as_one(self):
+        monitor, timers, sent = _monitor(), [], []
+
+        class HeldTimer:
+            def __init__(self, interval, callback):
+                self.interval, self.callback, self.stopped = interval, callback, False
+                timers.append(self)
+
+            def start(self):
+                pass
+
+            def stop(self):
+                self.stopped = True
+
+        def pass_time():
+            # A tick can already be running when its timer is stopped
+            for timer in [t for t in timers if t.interval == player_monitor.SEEK_QUIET_SECONDS]:
+                timer.callback()
+
+        with mock.patch.object(player_monitor, "Timer", HeldTimer), \
+                mock.patch.object(monitor, "send_request", lambda event: sent.append((event, monitor.current_time))):
+            monitor.playing_file = None
+            monitor.start_interval_timer()
+            for position in (600, 1200, 1800):
+                monitor.getTime = lambda position=position: position
+                monitor.onPlayBackSeek(position * 1000, 0)
+            self.assertEqual(sent, [])
+            pass_time()
+            pass_time()
+            self.assertEqual(sent, [("seek", 1800)])
+
+            # Pausing says where it is, and so does resuming
+            monitor.onPlayBackSeekChapter(2)
+            monitor.onPlayBackPaused()
+            monitor.onPlayBackSeek(0, 0)
+            pass_time()
+            self.assertEqual([event for event, _ in sent], ["seek", "pause"])
+
     def test_events_map_to_v2_endpoints(self):
         monitor = _monitor()
         expected = {

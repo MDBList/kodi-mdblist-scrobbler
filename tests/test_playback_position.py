@@ -262,6 +262,24 @@ class PlaybackPositionTests(unittest.TestCase):
 
         self.assertEqual(monitor.current_time, 60)
 
+    def test_a_seek_goes_by_where_it_goes_and_a_resume_by_where_it_is(self):
+        # Kodi announces a seek before its own position has moved
+        playback, sent = FakePlayback(position=60), []
+        monitor = _monitor(playback)
+        monitor.video_info = {"type": "movie"}
+        monitor.update_time()
+        monitor.send_request = lambda event: sent.append((event, monitor.current_time))
+        with mock.patch.object(monitor, "prompt_for_rating"):
+            monitor.onPlayBackSeek(1200 * 1000, 0)
+            playback.playing = False
+            monitor.onPlayBackStopped()
+            self.assertEqual(sent, [("stop", 1200)])
+
+            playback.playing, playback.position, monitor.video_info = True, 1500, {"type": "movie"}
+            with mock.patch.object(monitor, "start_interval_timer"):
+                monitor.onPlayBackResumed()
+            self.assertEqual(sent[1:], [("resume", 1500)])
+
     def test_end_without_a_known_runtime_leaves_the_prompt_fallback_alone(self):
         playback = FakePlayback()
         playback.playing = False
