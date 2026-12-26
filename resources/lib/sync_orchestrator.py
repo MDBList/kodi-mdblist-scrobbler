@@ -5,7 +5,7 @@ import xbmc
 import xbmcaddon
 import xbmcgui
 
-from resources.lib import collection_sync, library_snapshot, ratings_sync, sync_state, watched_sync
+from resources.lib import collection_sync, library_snapshot, sync_state, title_sync
 from resources.lib.mdblist_api import MDBListApiError, fetch_last_activities
 from resources.lib.utils import JSONRPCError
 
@@ -26,22 +26,10 @@ RATING_ACTIVITY_KEYS = ("rated_at",)
 JOURNAL_ACTIVITY_KEYS = ("journal_at",)
 
 
-def is_running():
-    """True while a run()/check_activity()/check_ratings_local() is in
-    progress. Prefer try_lock() over this where the caller goes on to do
-    real work afterward -- this alone is a check-then-act race (the state
-    can change the instant after it's read); try_lock() holds the lock for
-    the actual duration instead."""
-    return _lock.locked()
-
-
 @contextlib.contextmanager
 def try_lock():
-    """Non-blocking acquire held for the duration of the `with` block, so a
-    caller like live_sync.handle_library_update can safely skip when a
-    run()/check_activity() is in progress *or* starts mid-operation -- unlike
-    a one-shot is_running() check, which only rules out overlap with a sync
-    that had already started at the moment of the check (confirmed race)."""
+    """Non-blocking acquire held for the duration of the `with` block, for a
+    caller that can leave its work to the sync in progress."""
     acquired = _lock.acquire(blocking=False)
     try:
         yield acquired
@@ -50,45 +38,9 @@ def try_lock():
             _lock.release()
 
 
-# Items Kodi added while the lock was held, by category, as (dbtype, dbid):
-# live_sync couldn't handle them, so the next push does before its diff, which
-# would otherwise take a replaced file's unwatched state for an unwatch.
-_added_lock = threading.Lock()
-_added = {"watched": set(), "ratings": set()}
-
-
-def note_added(dbtype, dbid):
-    with _added_lock:
-        for items in _added.values():
-            items.add((dbtype, dbid))
-
-
-def _forget_replaced(category, snapshot):
-    """Drops the sync state of noted items that were added without their
-    watch/rating, as push_single(added=True) does. An item the snapshot
-    doesn't have yet stays noted."""
-    with _added_lock:
-        noted = set(_added[category])
-    if not noted:
-        return
-    value = "playcount" if category == "watched" else "userrating"
-    keys, handled = [], set()
-    for record in list(library_snapshot.iter_movies(snapshot)) + list(library_snapshot.iter_episodes(snapshot)):
-        item = (record["dbtype"], record["dbid"])
-        if item not in noted:
-            continue
-        handled.add(item)
-        if record[value] <= 0:
-            if record["dbtype"] == "movie":
-                key = library_snapshot.canonical_movie_key(record["ids"])
-            else:
-                key = library_snapshot.canonical_episode_key(record["show_ids"], record["season"], record["episode"])
-            if key:
-                keys.append(key)
-    if keys:
-        sync_state.merge_known_items(category, {}, keys)
-    with _added_lock:
-        _added[category] -= handled
+def wait_lock():
+    """For the `with` block: held once the sync in progress, if any, is done."""
+    return _lock
 
 
 def _addon():
@@ -127,29 +79,26 @@ def _record_summary(summary):
         pass
 
 
+def _sync_titles(category, snapshot, server_time, reads, summary):
+    """Returns False when there was no library to sync."""
+    counts = title_sync.sync(category, snapshot, server_time, reads)
+    if counts is None:
+        return False
+    summary["{}_push".format(category)], summary["{}_pull".format(category)] = counts
+    return True
+
+
 def run(notify=False, allow_remove=False):
-    """Full run: watched and ratings push then pull, collection push-only.
-    Rebuilds the local library snapshot unconditionally, so this is the
-    expensive path -- covers pushing local changes (backstop for anything
-    the live listener missed, e.g. while Kodi was closed) and acts as a
-    periodic full reconciliation. Safe to call from multiple trigger points
-    (library scan, periodic timer, manual action) -- overlapping calls are
-    skipped rather than queued or run concurrently.
+    """Full run: watched and ratings both ways (see title_sync), collection
+    push-only. Rebuilds the local library snapshot unconditionally, so this is
+    the expensive path. Safe to call from multiple trigger points (library
+    scan, periodic timer, manual action) -- overlapping calls are skipped
+    rather than queued or run concurrently.
 
-    Deliberately not gated behind a cheap "did anything change" pre-check:
-    every trigger that reaches this is already independently justified to
-    need a real snapshot -- a scan/clean finishing needs it for push()
-    regardless of remote state, and the 24h timer/manual action are meant to
-    be an unconditional reconciliation backstop, not something to skip based
-    on a signal that might itself be stale.
-
-    allow_remove is forwarded to every category's push() -- see
-    sync_payload.diff_and_reconcile. Defaults to False so callers that don't
-    think about it stay safe; only main_monitor's 24h timer and manual "Sync
-    now" pass True. This exists because a diff-based push with no floor once
-    wiped a real user's entire remote collection when their local Kodi
-    library briefly (and wrongly) read back near-empty -- see the companion
-    guard just below build_snapshot()."""
+    allow_remove: whether items gone from the library may be removed from the
+    collection -- see sync_payload.diff_and_reconcile. Defaults to False; only
+    main_monitor's 24h timer and manual "Sync now" pass True. Watched and
+    ratings don't need it: nothing gone from the library changes those."""
     if not _lock.acquire(blocking=False):
         xbmc.log("MDBList Sync: run already in progress, skipping", level=xbmc.LOGDEBUG)
         return None
@@ -178,22 +127,13 @@ def run(notify=False, allow_remove=False):
                 include_media=collection_enabled and _bool_setting("sync.collection.media")
             )
 
-            # Companion guard to the removal circuit-breaker in
-            # sync_payload.diff_and_reconcile: a successful-but-empty
-            # JSON-RPC response (library not yet loaded, video DB just
-            # reset) isn't a JSONRPCError, so it isn't caught by the except
-            # below -- but a totally empty library next to remembered
-            # known_items is never a real user action (a user who deletes
-            # everything does it through Kodi, which generates scan/clean
-            # events, and those never allow_remove anyway). Treat it the
-            # same as an RPC failure: abort the whole run rather than let
-            # any category (including pull(), which the circuit-breaker
-            # above doesn't cover) read it as authoritative.
+            # A successful-but-empty JSON-RPC response (library not yet loaded,
+            # video DB just reset) isn't a JSONRPCError, but next to a
+            # remembered collection it's never a real user action: treated as
+            # an RPC failure, or a small collection would be removed whole.
             has_local_media = any(True for _ in library_snapshot.iter_movies(snapshot)) or \
                 any(True for _ in library_snapshot.iter_episodes(snapshot))
-            if not has_local_media and any(
-                sync_state.get_known_items(category) for category in CATEGORIES
-            ):
+            if not has_local_media and sync_state.get_known_items("collection"):
                 xbmc.log(
                     "MDBList Sync: run aborted - Kodi library snapshot is empty but remote state is not; "
                     "treating as an unreliable read rather than a real removal", level=xbmc.LOGERROR
@@ -214,27 +154,11 @@ def run(notify=False, allow_remove=False):
             # A server-provided watermark rather than the device's own clock,
             # which can drift and under-cover the next incremental window.
             # Fetched once per run and reused for both pulls below.
-            server_time = fetch_last_activities().get("server_time")
+            server_time, reads = fetch_last_activities().get("server_time"), title_sync.Reads()
 
-            if watched_enabled:
-                _forget_replaced("watched", snapshot)
-                if not sync_state.get_synced_at(watched_sync.CATEGORY):
-                    # First sync: pull first so push() only sends what MDBList
-                    # doesn't already have -- see watched_sync.pull's seed. Keyed
-                    # on the cursor alone, not known items: a live push before
-                    # the first sync already adds a known item, and skipping the
-                    # seed then would push the whole local history. The seed
-                    # pull sets the cursor, so it only runs once.
-                    summary["watched_pull"] = watched_sync.pull(snapshot, server_time, seed=True)
-                    summary["watched_push"] = watched_sync.push(snapshot, allow_remove=allow_remove)
-                else:
-                    summary["watched_push"] = watched_sync.push(snapshot, allow_remove=allow_remove)
-                    summary["watched_pull"] = watched_sync.pull(snapshot, server_time, trusted=allow_remove)
-
-            if ratings_enabled:
-                _forget_replaced("ratings", snapshot)
-                summary["ratings_push"] = ratings_sync.push(snapshot, allow_remove=allow_remove)
-                summary["ratings_pull"] = ratings_sync.pull(snapshot, server_time)
+            for category, enabled in ((title_sync.WATCHED, watched_enabled), (title_sync.RATINGS, ratings_enabled)):
+                if enabled:
+                    _sync_titles(category, snapshot, server_time, reads, summary)
 
             if collection_enabled:
                 summary["collection_push"] = collection_sync.push(snapshot, allow_remove=allow_remove)
@@ -288,6 +212,9 @@ def check_activity(notify=False):
         journal_advanced = _bucket_advanced(seen, activities, JOURNAL_ACTIVITY_KEYS)
         watched_changed = watched_enabled and (_bucket_advanced(seen, activities, WATCHED_ACTIVITY_KEYS) or journal_advanced)
         ratings_changed = ratings_enabled and (_bucket_advanced(seen, activities, RATING_ACTIVITY_KEYS) or journal_advanced)
+        # Also when a change made in Kodi couldn't be sent
+        watched_changed = watched_changed or (watched_enabled and title_sync.has_queued(title_sync.WATCHED))
+        ratings_changed = ratings_changed or (ratings_enabled and title_sync.has_queued(title_sync.RATINGS))
 
         if not (watched_changed or ratings_changed):
             # Advance the watermark only when there's nothing to follow up
@@ -300,17 +227,12 @@ def check_activity(notify=False):
 
         snapshot = library_snapshot.build_snapshot()
         summary = {}
-        server_time = activities.get("server_time")
+        server_time, reads = activities.get("server_time"), title_sync.Reads()
 
         try:
-            if watched_changed:
-                # Explicit trusted=False: this is the frequent activity poll,
-                # not the deliberate reconciliation backstop -- per
-                # removal_safety_pattern.md's Trusted Runs section it must
-                # never remove, only apply adds/updates.
-                summary["watched_pull"] = watched_sync.pull(snapshot, server_time, trusted=False)
-            if ratings_changed:
-                summary["ratings_pull"] = ratings_sync.pull(snapshot, server_time)
+            for category, changed in ((title_sync.WATCHED, watched_changed), (title_sync.RATINGS, ratings_changed)):
+                if changed and not _sync_titles(category, snapshot, server_time, reads, summary):
+                    return None  # the next check looks at the same news again
         except (MDBListApiError, JSONRPCError, sync_state.SyncStateError) as exception:
             xbmc.log("MDBList Sync: activity-triggered pull failed - {}".format(exception), level=xbmc.LOGERROR)
             if notify:
@@ -340,9 +262,8 @@ def check_ratings_local(notify=False):
     watched does -- confirmed by log inspection, no notification arrives for
     a rating made that way -- so the live listener alone can't catch it.
     Uses library_snapshot.build_ratings_snapshot(), a much lighter query than
-    the full snapshot (no playcount/lastplayed/dateadded/file), so polling
-    this frequently is cheap. Push-only, same as the live listener; pull is
-    still handled by check_activity()."""
+    the full snapshot, and only asks MDBList for anything when a rating did
+    change here, so polling this frequently is cheap."""
     if not _lock.acquire(blocking=False):
         xbmc.log("MDBList Sync: ratings check skipped, a run is already in progress", level=xbmc.LOGDEBUG)
         return None
@@ -353,21 +274,16 @@ def check_ratings_local(notify=False):
 
         try:
             snapshot = library_snapshot.build_ratings_snapshot()
-            # Explicit allow_remove=False: this is a 2-minute poll on a light
-            # snapshot, not the deliberate reconciliation backstop -- it must
-            # never remove, only push new/changed ratings.
-            _forget_replaced("ratings", snapshot)
-            result = ratings_sync.push(snapshot, allow_remove=False)
+            if not title_sync.has_rating_changes(snapshot):
+                return None
+            summary = {}
+            _sync_titles(title_sync.RATINGS, snapshot, fetch_last_activities().get("server_time"), title_sync.Reads(), summary)
         except (MDBListApiError, JSONRPCError, sync_state.SyncStateError) as exception:
-            xbmc.log("MDBList Sync: local ratings push failed - {}".format(exception), level=xbmc.LOGERROR)
+            xbmc.log("MDBList Sync: local ratings sync failed - {}".format(exception), level=xbmc.LOGERROR)
             if notify:
                 _notify("Sync failed: {}".format(str(exception)[:60]), error=True)
             return None
 
-        if not (result.get("pushed_add") or result.get("pushed_remove")):
-            return None
-
-        summary = {"ratings_push": result}
         _record_summary(summary)
         if notify:
             _notify("Sync complete")
@@ -382,8 +298,10 @@ def _summary_text(summary):
     parts = []
     for category in CATEGORIES:
         push = summary.get("{}_push".format(category))
-        if push and (push.get("pushed_add") or push.get("pushed_remove") or push.get("skipped_remove")):
+        if push and (push.get("pushed_add") or push.get("pushed_remove") or push.get("skipped_remove") or push.get("rejected")):
             text = "{} push +{}/-{}".format(category, push.get("pushed_add", 0), push.get("pushed_remove", 0))
+            if push.get("rejected"):
+                text += " ({} rejected, see log)".format(push["rejected"])
             if push.get("skipped_remove"):
                 # .get with a default everywhere -- an old last_run blob
                 # persisted by a prior version of this add-on won't have
@@ -391,11 +309,8 @@ def _summary_text(summary):
                 text += " ({} skipped, see log)".format(push.get("skipped_remove", 0))
             parts.append(text)
         pull = summary.get("{}_pull".format(category))
-        if pull and (pull.get("pulled_applied") or pull.get("skipped_remove")):
-            text = "{} pull {}".format(category, pull.get("pulled_applied", 0))
-            if pull.get("skipped_remove"):
-                text += " ({} skipped, see log)".format(pull.get("skipped_remove", 0))
-            parts.append(text)
+        if pull and pull.get("pulled_applied"):
+            parts.append("{} pull {}".format(category, pull["pulled_applied"]))
     return "{} ({})".format(", ".join(parts) or "no changes", datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 

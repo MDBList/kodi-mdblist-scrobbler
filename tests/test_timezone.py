@@ -1,6 +1,6 @@
 """Kodi's naive local lastplayed/dateadded <-> MDBList's UTC
 (resources/lib/utils.py), converted with the offset in effect at that time,
-and watched_sync not re-pushing a watch saved an hour off by older versions.
+and sync_core not taking for a rewatch a watch saved an hour off by older versions.
 
 Run from the repo root (kodistubs provides xbmc):
   uv run python -m unittest tests.test_timezone
@@ -9,7 +9,7 @@ import os
 import time
 import unittest
 
-from resources.lib import utils, watched_sync
+from resources.lib import sync_core, utils
 
 
 class LocalTimeConversionTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class LocalTimeConversionTests(unittest.TestCase):
 
 class WatchedAtChangedTests(unittest.TestCase):
     def _changed(self, known, current):
-        return watched_sync._watched_at_changed({"watched_at": known}, {"watched_at": current})
+        return sync_core.is_newer(current, known) or sync_core.is_newer(known, current)
 
     def test_same_value(self):
         self.assertFalse(self._changed("2026-07-15T17:00:00", "2026-07-15T17:00:00"))

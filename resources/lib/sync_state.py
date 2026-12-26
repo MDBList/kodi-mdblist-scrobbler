@@ -2,9 +2,12 @@ import json
 import os
 import threading
 import time
+import uuid
 
 import xbmcaddon
 import xbmcvfs
+
+from resources.lib import sync_core
 
 
 _lock = threading.Lock()
@@ -56,7 +59,7 @@ def _load():
             time.sleep(_READ_RETRY_SECONDS)
             continue
         if isinstance(data, dict):
-            return data
+            return _migrate(data)
         _move_aside(path)
         return {}
     return {}
@@ -100,91 +103,66 @@ def _update(mutate):
         _write(data)
 
 
-def get_synced_at(category: str):
+def get_titles_state(category: str):
+    """Returns what sync_core remembers of watched or ratings -- see there --
+    and which account it's for: (seen, queue, synced_at, link)."""
     with _lock:
-        return _load().get(category, {}).get("synced_at")
+        data = _load()
+    bucket = data.get(category) or {}
+    return bucket.get("seen") or {}, bucket.get("queue") or {}, bucket.get("synced_at"), data.get("link", "")
 
 
-def set_synced_at(category: str, timestamp: str):
+def save_titles_state(category: str, update, link: str):
+    """Applies a sync_core.StateUpdate, unless another account was linked since
+    the state was read."""
     def mutate(data):
-        data.setdefault(category, {})["synced_at"] = timestamp
-    _update(mutate)
-
-
-def get_full_reconcile_pending(category: str):
-    with _lock:
-        return bool(_load().get(category, {}).get("full_reconcile_pending"))
-
-
-def set_full_reconcile_pending(category: str, pending: bool):
-    def mutate(data):
+        if data.get("link", "") != link:
+            raise SyncStateError("The account was disconnected")
         bucket = data.setdefault(category, {})
-        if pending:
-            bucket["full_reconcile_pending"] = True
-        else:
-            bucket.pop("full_reconcile_pending", None)
+        update.apply(bucket.setdefault("seen", {}), bucket.setdefault("queue", {}))
+        if update.synced_at:
+            bucket["synced_at"] = update.synced_at
     _update(mutate)
 
 
-def get_retry_items(category: str):
-    """Returns {key: details} for items a pull couldn't apply (Kodi refused
-    the write, or it was skipped for a local change) and that the next pull
-    retries on their own -- not a full pull, which would touch every item."""
-    with _lock:
-        items = _load().get(category, {}).get("retry_items")
-        return items if isinstance(items, dict) else {}
-
-
-def add_retry_items(category: str, items: dict):
-    if not items:
-        return
-
-    def mutate(data):
-        data.setdefault(category, {}).setdefault("retry_items", {}).update(items)
-    _update(mutate)
-
-
-def remove_retry_items(category: str, keys):
-    """Removes just the keys a retry handled, so an item added meanwhile stays."""
-    keys = list(keys)
-    if not keys:
-        return
-
-    def mutate(data):
-        bucket = data.get(category, {}).get("retry_items")
-        if isinstance(bucket, dict):
-            for key in keys:
-                bucket.pop(key, None)
-            if not bucket:
-                data[category].pop("retry_items", None)
-    _update(mutate)
-
-
-def get_unmatched(category: str):
-    """Keys of items MDBList answered not_found for when they were pushed: it
-    can't list them, so their absence from its list says nothing."""
-    with _lock:
-        keys = _load().get(category, {}).get("unmatched")
-        return set(keys) if isinstance(keys, list) else set()
-
-
-def update_unmatched(category: str, added=(), removed=()):
-    added, removed = set(added), set(removed)
-    if not added and not removed:
-        return
-
-    def mutate(data):
-        bucket = data.setdefault(category, {})
-        keys = (set(bucket.get("unmatched") or []) | added) - removed
-        if keys:
-            bucket["unmatched"] = sorted(keys)
-        else:
-            bucket.pop("unmatched", None)
-    _update(mutate)
+def _migrate(data):
+    """Up to 1.3.21 watched and ratings were kept as known_items: what was last
+    sent or pulled, without which library entry had it. As no entry has their
+    keys, the next sync asks MDBList about all. Removals still to be sent are
+    queued, but not very many: the older version was holding those back."""
+    for category, field in ((sync_core.WATCHED, "watched_at"), (sync_core.RATINGS, "rating")):
+        bucket = data.get(category)
+        if not isinstance(bucket, dict) or "known_items" not in bucket:
+            continue
+        known = bucket["known_items"] or {}
+        synced_at = bucket.get("synced_at")
+        retry = bucket.get("retry_items") or {}
+        removals = sum(1 for item in known.values() if item.get("removal_pending")) <= sync_core.removal_limit(len(known))
+        update = sync_core.StateUpdate()
+        for name, item in known.items():
+            title = {
+                "type": item.get("type"), "ids": item.get("ids") or item.get("show_ids") or {},
+                "season": item.get("season"), "episode": item.get("episode"), "episode_ids": item.get("episode_ids") or {},
+            }
+            key, value = sync_core.title_key(title), item.get(field)
+            if key is None:
+                continue
+            # One Kodi refused to remove still has to be
+            removed = bool((retry.get(name) or {}).get("unwatch"))
+            update.seen[key] = sync_core.seen_copy(
+                key, (value or "")[:19] if category == sync_core.WATCHED else value, removed=removed)
+            if removals and item.get("removal_pending"):
+                update.queued.append(sync_core.queued_change(title, None, (synced_at or "")[:19]))
+        bucket.clear()
+        bucket.update(seen={}, queue={})
+        if synced_at:
+            bucket["synced_at"] = synced_at
+        update.apply(bucket["seen"], bucket["queue"])
+    return data
 
 
 def get_known_items(category: str):
-    """Returns {key: identity_dict} for the last-pushed state of a category.
+    """Returns {key: identity_dict} for the last-pushed state of the collection.
     Storing the identity (not just the key) means a removal payload can still
     be built even after the item has left the Kodi library snapshot entirely
     (e.g. the file was deleted, not just marked unwatched)."""
@@ -200,8 +178,7 @@ def merge_known_items(category: str, upserts: dict, removed_keys=None):
     category's diff. That way, if a later chunk aborts the run (e.g. a rate
     limit that survives its retry budget), the chunks that already pushed
     successfully are not forgotten and re-pushed from scratch on the next
-    attempt. A single-item live push (see push_single in watched_sync.py /
-    ratings_sync.py) is just the one-item case of the same call."""
+    attempt."""
     def mutate(data):
         bucket = data.setdefault(category, {}).setdefault("known_items", {})
         for key, value in (upserts or {}).items():
@@ -258,6 +235,8 @@ def reset_all():
             data.pop(category, None)
         data.pop("last_activities_seen", None)
         data.pop("last_run", None)
+        # A sync still running doesn't save what it read for the old account
+        data["link"] = uuid.uuid4().hex
         _write(data)
 
 

@@ -14,8 +14,7 @@ from resources.lib.timer import Timer
 # from being exposed as a setting.
 SYNC_INTERVAL_MINUTES = 1440
 ACTIVITY_CHECK_INTERVAL_MINUTES = 10
-# Kodi's native "Rate" UI doesn't reliably announce VideoLibrary.OnUpdate the
-# way marking watched does (confirmed by log inspection), so ratings have no
+# Kodi doesn't announce ratings the way it does marking watched, so they have no
 # event to react to and need an actual poll -- kept cheap via
 # library_snapshot.build_ratings_snapshot(), which only fetches uniqueid+userrating.
 RATINGS_CHECK_INTERVAL_MINUTES = 2
@@ -29,11 +28,11 @@ class MainMonitor(xbmc.Monitor):
 
         self.player_monitor = PlayerMonitor()
         self._timers = {}
-        # (name, interval_minutes, callback) -- one table instead of three
+        # (name, interval_minutes, callback) -- one table instead of
         # near-identical start/stop/on-timer method trios.
         self._timer_specs = (
             # allow_remove=True: the deliberate 24h reconciliation backstop,
-            # trusted to actually remove things from MDBList (still subject
+            # trusted to remove things from the collection (still subject
             # to sync_payload's magnitude circuit-breaker).
             ("sync", SYNC_INTERVAL_MINUTES, lambda: sync_orchestrator.run_async(allow_remove=True)),
             ("activity", ACTIVITY_CHECK_INTERVAL_MINUTES, lambda: sync_orchestrator.check_activity_async()),
@@ -54,8 +53,8 @@ class MainMonitor(xbmc.Monitor):
         # allow_remove=False (the default): this is the riskiest possible
         # moment to trust an empty-looking Kodi library -- the video library
         # backend may not have finished loading yet, especially right after
-        # a crash-triggered restart. Additions still push immediately;
-        # removals wait for the 24h timer or manual "Sync now".
+        # a crash-triggered restart. Everything else still syncs; collection
+        # removals wait for the daily full sync or manual "Sync now".
         sync_orchestrator.run_async()
 
     def _start_timer(self, name, interval_minutes, callback):
@@ -130,7 +129,7 @@ class MainMonitor(xbmc.Monitor):
             # NotifyAll messages (typically "Other.<message>"), so match on
             # suffix rather than the exact prefix.
             # allow_remove=True: explicit user intent, foreground, user is
-            # watching -- same trust level as the 24h timer.
+            # watching -- same trust level as the daily full sync.
             sync_orchestrator.run_async(notify=True, allow_remove=True)
 
     def _handle_video_library_update(self, data):
@@ -145,7 +144,8 @@ class MainMonitor(xbmc.Monitor):
         if dbtype not in ("movie", "episode") or dbid in (None, -1):
             return
 
-        live_sync.handle_library_update(dbtype, dbid, added=bool(payload.get("added")))
+        if not payload.get("added") and "playcount" in payload and self._bool_setting("sync.watched.enabled"):
+            live_sync.handle_playcount(dbtype, dbid, payload["playcount"] or 0)
 
     def onSettingsChanged(self):
         self.player_monitor.load_settings()

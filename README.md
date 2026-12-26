@@ -8,7 +8,7 @@ This addon connects Kodi to MDBList: live scrobbling while you watch, plus two-w
 |---------|-----------|-------|
 | Live scrobbling | Kodi → MDBList | Real-time progress updates while playing |
 | Watched status sync | Two-way | Live push on any watched/unwatched change, remote changes pulled in the background |
-| Ratings sync | Two-way | Live push, remote changes pulled in the background |
+| Ratings sync | Two-way | Sent within 2 minutes, remote changes pulled in the background |
 | Library/collection sync | Kodi → MDBList | Reflects what's actually in your Kodi library, including removals |
 | Watchlist | Add / remove / browse | Context menu add/remove, plus a browsable watchlist directory |
 | Rating prompt | Kodi → MDBList (+ Kodi library) | Optional dialog after playback |
@@ -120,7 +120,7 @@ All three are configured under **Settings > Sync**, and are off by default:
 | Setting | Description |
 |---------|-------------|
 | Sync watched status (two-way) | `sync.watched.enabled` |
-| Sync ratings (two-way) | `sync.ratings.enabled` -- also gates the rating prompt's "Save to MDBList" |
+| Sync ratings (two-way) | `sync.ratings.enabled` |
 | Sync library/collection status (Kodi to MDBList only) | `sync.collection.enabled` |
 | Also send media info (resolution, HDR, audio) | `sync.collection.media`, default off -- sends each file's media info with the collection; reading it makes full syncs slower on big libraries |
 | Sync after library scan finishes | `sync.on_library_scan`, default on |
@@ -131,25 +131,31 @@ All three are configured under **Settings > Sync**, and are off by default:
 
 ### How changes reach MDBList (push)
 
-- **Watched status**: any local watched/unwatched change (native Kodi "mark as watched", another addon, or this addon's own scrobbling) fires immediately via Kodi's `VideoLibrary.OnUpdate` notification.
-- **Ratings**: Kodi's native rating UI does not reliably announce a change the way marking watched does, so ratings are instead caught by a lightweight local poll every 2 minutes (a cheap query -- just item ids and rating values, nothing else).
+- **Watched status**: any local watched/unwatched change (native Kodi "mark as watched", another addon, or finishing a play) is sent right away.
+- **Ratings**: Kodi doesn't tell add-ons when a rating changes, so a lightweight local check looks for new and changed ones every 2 minutes.
 - **Library/collection**: pushed and reconciled (additions and removals) whenever the Kodi library scan finishes, on the periodic full sync, or on manual "Sync now".
-- **Deleted titles**: removing a title from the Kodi library, or replacing its file, leaves its watched status and rating on MDBList; only the collection follows what's in the library. Marking it unwatched, or clearing its rating, while it's in the library does remove it from MDBList.
+- If MDBList rejects a watched change or rating in a batch, the add-on retries it once. A second rejection is logged and skipped. Rejected collection items are tried again by the daily sync or "Sync now", not after every library scan.
+- **If MDBList can't be reached**, the change is kept and sent by the next check, within about 10 minutes.
+- **Clearing a rating in Kodi** doesn't remove it from MDBList: it comes back to Kodi within a few minutes. Kodi doesn't tell add-ons that a rating was cleared, and also loses it when you refresh a title's information. To remove a rating, clear it on MDBList.
+- **Deleted titles**: removing a title from the Kodi library, or replacing its file, leaves its watched status and rating on MDBList; only the collection follows what's in the library.
+- Marking a title unwatched is sent only while Kodi is running with this add-on on. A new watch or rating given without it is picked up later.
 
 ### How changes reach Kodi (pull)
 
 - A lightweight check against MDBList's activity feed runs every 10 minutes; if watched status or ratings actually changed remotely, the affected item(s) are pulled and applied to the Kodi library.
-- A full reconciliation additionally runs once a day, on library scan, and on manual "Sync now" -- this also catches anything the incremental checks might have missed (e.g. the addon was offline when a change happened).
-- An item Kodi refuses a watched or rating change for (e.g. removed from the library mid-sync) is skipped with a warning in the log, and the rest of the sync carries on. The next sync tries that item once more, on its own (for watched status, the daily one or "Sync now"), unless you've changed it in Kodi since -- that change is sent to MDBList instead. If Kodi refuses it again, it stays out of sync until it's changed again.
-- A full reconciliation unwatches in Kodi only titles MDBList's watched list doesn't have. It leaves alone titles MDBList couldn't identify when they were sent (recorded from 1.3.19 on), and a second library entry of a listed title.
+- A full sync additionally runs once a day, on library scan, and on manual "Sync now".
+- A change Kodi refuses to save (e.g. its database is busy) is skipped with a warning in the log and tried again by the next sync. The rest of the sync carries on.
+- A title is unwatched or un-rated in Kodi only when it was removed on MDBList. If the add-on hasn't synced for more than 30 days, removals made in that time are missed.
+- A title added to the library gets the watch and rating it has on MDBList.
+- A title that's in the library more than once has one watched state and rating: changing one copy changes the others.
 - A change you make in Kodi while a sync is running isn't overwritten by what that sync pulls from MDBList: it's sent to MDBList on the next sync.
 - Starting a watched title again and stopping partway leaves it as MDBList has it: the rewatch is sent when you finish it.
 - Collection/library sync has no pull direction: MDBList reflects what's in your Kodi library, not the other way around, since Kodi can't materialize a file it doesn't have.
 
 ### Conflict resolution
 
-- **Watched status**: last-write-wins, comparing Kodi's local watch timestamp against MDBList's remote timestamp (both normalized to UTC).
-- **Ratings**: Kodi has no "rated at" timestamp to compare against, so a rating changed in Kodi that hasn't been sent yet wins: a pull leaves it alone and the next push sends it. Otherwise a remote change picked up by the periodic checks is applied.
+- **Watched status**: the newest watch wins, comparing Kodi's date with MDBList's. If you marked it unwatched, the later of the two changes wins.
+- **Ratings**: the later change wins. Kodi keeps no date for a rating, so one found by the 2-minute check counts as made then.
 
 ## Rating prompt
 
@@ -166,9 +172,10 @@ After finishing or stopping playback, the addon can prompt you to rate the movie
 | Prompt for episodes | Enable rating prompt for episodes |
 | Only prompt if unrated | Skip prompt if the item already has a user rating in Kodi |
 | Minimum progress (%) | Only prompt if playback reached this percentage (e.g. 80 to skip if you barely watched) |
-| Save rating to Kodi | Write the rating back to the Kodi library as a user rating |
+| Save to Kodi library | Write the rating back to the Kodi library as a user rating |
+| Save to MDBList | Send the rating to MDBList |
 
-Saving the rating to MDBList itself is governed by **Settings > Sync > Sync ratings**, not a separate toggle here -- if that's off, the prompt still shows and can save to the Kodi library, it just won't push to MDBList.
+With **Settings > Sync > Sync ratings** on, a rating that can't be sent to MDBList right away is sent by the next sync.
 
 ### How it works
 
@@ -187,7 +194,7 @@ The addon resolves media identifiers using the following ID types:
 
 | Media type | Supported IDs |
 |------------|---------------|
-| Movies | imdb, tmdb, trakt, kitsu, mdblist |
+| Movies | imdb, tmdb, trakt, tvdb (not for scrobbling), kitsu, mdblist |
 | Shows/Episodes | imdb, tmdb, trakt, tvdb, mdblist |
 
 Common Kodi aliases (e.g. `imdbnumber`, `themoviedb`, `tvdb_id`) are automatically mapped to their canonical forms.

@@ -46,6 +46,11 @@ def _write_tokens(data):
         json.dump(data, f)
 
 
+def is_connected():
+    # Not whether the file can be read: it may be locked for a moment
+    return os.path.exists(_token_path())
+
+
 def get_access_token():
     return _load_tokens().get("access_token", "")
 

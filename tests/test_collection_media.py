@@ -176,7 +176,7 @@ class CollectionSyncTests(unittest.TestCase):
             {"type": "episode", "show_ids": {"tvdb": 3}, "season": 1, "episode": 2,
              "collected_at": "2026-01-01T00:00:00Z", "copies": [copy("episode-9", hdr="hdr10")]},
         ]
-        with mock.patch.object(sync_payload.mdblist_api, "push_sync_items", side_effect=lambda endpoint, payload: sent.append(payload)), \
+        with mock.patch.object(sync_payload.mdblist_api, "push_sync_items", side_effect=lambda endpoint, payload: sent.append(payload) or {}), \
                 mock.patch.object(sync_payload.sync_state, "merge_known_items"):
             collection_sync._push_add(items)
 

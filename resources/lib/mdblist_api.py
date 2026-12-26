@@ -101,6 +101,11 @@ def base_url():
     return DEFAULT_BASE_URL
 
 
+def is_connected():
+    """Whether there's an account to sync with."""
+    return oauth.is_connected() or bool(get_string_setting("apikey"))
+
+
 def auth_params():
     access_token = oauth.ensure_valid_token()
     apikey = "" if access_token else get_string_setting("apikey")
@@ -264,6 +269,14 @@ def fetch_sync_items(endpoint: str, mediatype=None, since=None, extended="ids_on
     return merged
 
 
+def fetch_sync_state(kind: str, provider: str, ids: list):
+    """What MDBList has for up to 100 movies or episodes, by their ids from one
+    provider (an episode's its own). Returns those it knows, also if not
+    watched or rated."""
+    data = request("POST", "/sync/state/{}/{}".format(kind, provider), json_data={"ids": ids})
+    return (data.get("items") if isinstance(data, dict) else None) or []
+
+
 def push_sync_items(endpoint: str, payload: dict):
     return request("POST", endpoint, json_data=payload)
 
@@ -313,7 +326,7 @@ def fetch_last_activities():
     # server_time is always present in a real response -- every caller uses
     # it as the next sync watermark, so a response that parsed but doesn't
     # have it (wrong shape, unexpected body) needs to abort the pull rather
-    # than let watched_sync/ratings_sync silently fall back to the device's
+    # than let title_sync silently fall back to the device's
     # own clock.
     if not isinstance(data, dict) or "server_time" not in data:
         raise MDBListApiError("Malformed response from /sync/last_activities")

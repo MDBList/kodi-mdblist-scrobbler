@@ -14,7 +14,7 @@ def request_error(exception):
 
 
 SUPPORTED_IDS = {
-    "movie": {"imdb", "tmdb", "trakt", "kitsu", "mdblist"},
+    "movie": {"imdb", "tmdb", "trakt", "tvdb", "kitsu", "mdblist"},
     "show": {"imdb", "tmdb", "trakt", "tvdb", "mdblist"},
     "episode": {"imdb", "tmdb", "trakt", "tvdb", "mdblist"},
 }

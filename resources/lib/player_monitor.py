@@ -7,8 +7,8 @@ import xbmc
 import xbmcaddon
 import xbmcgui
 
-from resources.lib import oauth, ratings_sync, sync_orchestrator, sync_state
-from resources.lib.mdblist_api import MDBListApiError, parse_retry_after
+from resources.lib import oauth, sync_core, sync_orchestrator, title_sync
+from resources.lib.mdblist_api import MDBListApiError, is_connected, parse_retry_after
 from resources.lib.timer import Timer
 from resources.lib.utils import jsonrpc_request, fix_unique_ids, request_error
 
@@ -70,6 +70,7 @@ class PlayerMonitor(xbmc.Player):
         self.video_info = {}
         self.rating_prompt_shown = False
         self.rating_save_error = None
+        self.rating_sent_later = False
 
         self.load_settings()
 
@@ -171,7 +172,7 @@ class PlayerMonitor(xbmc.Player):
             # The episode's own ids (TVDB/TMDb episode id) let MDBList resolve the
             # exact episode even when the library numbers it differently from TMDb
             # (TVDB-ordered anime). Not when they had to stand in for the show ids.
-            episode_ids = fix_unique_ids(self.video_info.get("uniqueid", {}), media_type) if show_ids else {}
+            episode_ids = self.mdblist_episode_ids()
             if not show_ids:
                 show_ids = fix_unique_ids(self.video_info.get("uniqueid", {}), media_type)
             if not show_ids:
@@ -196,6 +197,8 @@ class PlayerMonitor(xbmc.Player):
 
         if media_type == "movie":
             movie_ids = fix_unique_ids(self.video_info.get("uniqueid", {}), media_type)
+            # Unlike the sync, MDBList's scrobbling doesn't know movies by TVDB id
+            movie_ids.pop("tvdb", None)
             if not movie_ids:
                 xbmc.log("MDBList Scrobbler: Skipping movie scrobble, no supported movie IDs found", level=xbmc.LOGWARNING)
                 return None
@@ -583,6 +586,7 @@ class PlayerMonitor(xbmc.Player):
         self.interval_skip_title = False
         self.rating_prompt_shown = False
         self.rating_save_error = None
+        self.rating_sent_later = False
 
     def get_progress_percent(self):
         if not self.total_time or self.current_time is None:
@@ -689,6 +693,11 @@ class PlayerMonitor(xbmc.Player):
             )
         return {}
 
+    def mdblist_episode_ids(self):
+        """The episode's own ids, when they aren't standing in for the show's."""
+        show_ids = fix_unique_ids(self.video_info.get("tvshow", {}).get("uniqueid", {}), "episode")
+        return fix_unique_ids(self.video_info.get("uniqueid", {}), "episode") if show_ids else {}
+
     def save_kodi_rating(self, rating: int):
         if not self.get_bool_setting("rating.save.kodi", True):
             return False
@@ -723,53 +732,27 @@ class PlayerMonitor(xbmc.Player):
             return False
 
         media_type = self.video_info.get("type")
-
-        if media_type == "movie":
-            movie_ids = self.mdblist_rating_ids()
-            if not movie_ids:
-                xbmc.log("MDBList Scrobbler: Cannot rate movie on MDBList, no supported IDs", level=xbmc.LOGWARNING)
-                self.rating_save_error = "no supported IDs for MDBList"
-                return False
-            record = {"dbtype": "movie", "ids": movie_ids, "userrating": rating}
-        elif media_type == "episode":
-            show_ids = self.mdblist_rating_ids()
-            if not show_ids:
-                xbmc.log("MDBList Scrobbler: Cannot rate episode on MDBList, no supported show IDs", level=xbmc.LOGWARNING)
-                self.rating_save_error = "no supported show IDs for MDBList"
-                return False
-            record = {
-                "dbtype": "episode", "show_ids": show_ids,
-                "season": self.video_info.get("season"), "episode": self.video_info.get("episode"),
-                "userrating": rating,
-            }
-        else:
+        if media_type not in ("movie", "episode"):
+            return False
+        title = {
+            "type": media_type, "ids": self.mdblist_rating_ids(), "season": self.video_info.get("season"), "episode": self.video_info.get("episode"),
+            "episode_ids": self.mdblist_episode_ids() if media_type == "episode" else {},
+        }
+        if not sync_core.title_key(title):
+            xbmc.log("MDBList Scrobbler: Cannot rate on MDBList, no supported IDs", level=xbmc.LOGWARNING)
+            self.rating_save_error = "no supported IDs for MDBList"
             return False
 
-        with sync_orchestrator.try_lock() as acquired:
-            if not acquired:
-                # A sync is in progress -- skip rather than race it. For a
-                # library item, the periodic push() backfill diff will pick
-                # this up later; for a non-library item (e.g. streamed via a
-                # plugin like POV) there is no backfill path at all, so this
-                # rating would otherwise be silently lost -- surface it so
-                # the user knows to rate again.
-                self.rating_save_error = "sync in progress, try again"
-                return False
-            try:
-                result = ratings_sync.push_single(record)
-                if result is False:
-                    self.rating_save_error = "no supported IDs for MDBList"
-                return result is not False
-            except MDBListApiError as exception:
-                xbmc.log("MDBList Scrobbler: MDBList rating request failed - {}".format(str(exception)), level=xbmc.LOGERROR)
-                self.rating_save_error = "MDBList request failed"
-                return False
-            except sync_state.SyncStateError as exception:
-                # Must not end the player callback: the next playlist item
-                # is set up after this
-                xbmc.log("MDBList Scrobbler: MDBList rating not saved - {}".format(exception), level=xbmc.LOGERROR)
-                self.rating_save_error = "sync data can't be accessed, try again"
-                return False
+        # With ratings synced, one that can't be sent now is by the next sync
+        keep = self.get_bool_setting("sync.ratings.enabled", False) and is_connected()
+        try:
+            with sync_orchestrator.try_lock() as acquired:
+                self.rating_sent_later = not title_sync.rate(title, rating, keep, send=acquired)
+            return True
+        except MDBListApiError as exception:
+            xbmc.log("MDBList Scrobbler: MDBList rating request failed - {}".format(str(exception)), level=xbmc.LOGERROR)
+            self.rating_save_error = "MDBList request failed"
+            return False
 
     def prompt_for_rating(self, playback_event: str):
         if not self.should_prompt_for_rating(playback_event):
@@ -795,11 +778,12 @@ class PlayerMonitor(xbmc.Player):
 
         rating = selection
         self.rating_save_error = None
+        self.rating_sent_later = False
         saved = []
         if self.save_kodi_rating(rating):
             saved.append("Kodi")
         if self.save_mdblist_rating(rating):
-            saved.append("MDBList")
+            saved.append("MDBList" + (" (with the next sync)" if self.rating_sent_later else ""))
 
         xbmc.log(
             "MDBList Scrobbler: Rating prompt result rating={} saved={} error={}".format(
