@@ -6,7 +6,7 @@ import xbmc
 import xbmcaddon
 import xbmcgui
 
-from resources.lib import collection_sync, library_snapshot, mdblist_api, sync_state, title_sync
+from resources.lib import collection_sync, library_snapshot, mdblist_api, resume_sync, sync_state, title_sync
 from resources.lib.mdblist_api import MDBListApiError, fetch_last_activities
 from resources.lib.utils import JSONRPCError
 
@@ -32,6 +32,7 @@ RATING_ACTIVITY_KEYS = ("rated_at",)
 # _bulk_write_journal. Without checking journal_at too, an unwatch/unrate
 # never trips this gate and pull() never runs for it.
 JOURNAL_ACTIVITY_KEYS = ("journal_at",)
+RESUME_ACTIVITY_KEYS = ("paused_at", "episode_paused_at")
 
 
 @contextlib.contextmanager
@@ -135,8 +136,9 @@ def _run_locked(notify, allow_remove):
     watched_enabled = _bool_setting("sync.watched.enabled")
     ratings_enabled = _bool_setting("sync.ratings.enabled")
     collection_enabled = _bool_setting("sync.collection.enabled")
+    resume_enabled = _bool_setting("sync.resume.enabled")
 
-    if not (watched_enabled or ratings_enabled or collection_enabled):
+    if not (watched_enabled or ratings_enabled or collection_enabled or resume_enabled):
         xbmc.log("MDBList Sync: nothing enabled, skipping run", level=xbmc.LOGDEBUG)
         if notify:
             _notify("Nothing to sync - enable Sync settings first")
@@ -192,6 +194,8 @@ def _run_locked(notify, allow_remove):
 
         if collection_enabled:
             summary["collection_push"] = collection_sync.push(snapshot, allow_remove=allow_remove)
+        if resume_enabled:
+            summary["resume_points"] = resume_sync.pull(snapshot)
         if allow_remove:
             sync_state.set_full_sync_at(time.time())
     except (MDBListApiError, JSONRPCError, sync_state.SyncStateError) as exception:
@@ -230,6 +234,10 @@ def _bucket_advanced(seen, current, keys):
     return any(current.get(key) and current.get(key) != seen.get(key) for key in keys)
 
 
+def _without(activities, keys):
+    return {key: value for key, value in activities.items() if key not in keys}
+
+
 def check_activity(notify=False):
     """Cheap poll for the fast timer: check /sync/last_activities (a single
     lightweight GET -- its own docstring recommends calling it first to
@@ -248,7 +256,8 @@ def check_activity(notify=False):
     try:
         watched_enabled = _bool_setting("sync.watched.enabled")
         ratings_enabled = _bool_setting("sync.ratings.enabled")
-        if not (watched_enabled or ratings_enabled or _bool_setting("sync.collection.enabled")):
+        resume_enabled = _bool_setting("sync.resume.enabled")
+        if not (watched_enabled or ratings_enabled or resume_enabled or _bool_setting("sync.collection.enabled")):
             return None
 
         try:
@@ -261,6 +270,10 @@ def check_activity(notify=False):
             return _run_locked(notify, allow_remove=True)
 
         seen = sync_state.get_last_activities_seen()
+        if not resume_enabled:
+            # Not seen, so that turning it on pulls them
+            activities = _without(activities, RESUME_ACTIVITY_KEYS)
+        resume_changed = resume_enabled and _bucket_advanced(seen, activities, RESUME_ACTIVITY_KEYS)
         # journal_at covers removals for both categories (it doesn't say which),
         # so an advance there is checked as a possible change for whichever
         # categories are enabled, same as an advance in their own bucket.
@@ -271,7 +284,7 @@ def check_activity(notify=False):
         watched_changed = watched_changed or (watched_enabled and title_sync.has_queued(title_sync.WATCHED))
         ratings_changed = ratings_changed or (ratings_enabled and title_sync.has_queued(title_sync.RATINGS))
 
-        if not (watched_changed or ratings_changed):
+        if not (watched_changed or ratings_changed or resume_changed):
             # Advance the watermark only when there's nothing to follow up
             # on. If a pull below fails, the watermark must stay put so this
             # gets retried on the next check instead of silently marked
@@ -297,6 +310,12 @@ def check_activity(notify=False):
             if notify:
                 _notify("Sync failed: {}".format(str(exception)[:60]), error=True)
             return None
+
+        if resume_changed:
+            summary["resume_points"] = resume_sync.pull(snapshot)
+            if summary["resume_points"] is None:
+                # The next check tries these again, and only these
+                activities = _without(activities, RESUME_ACTIVITY_KEYS)
 
         # Only reached on success, so a failed pull above leaves the
         # watermark where it was and gets retried on the next check.
@@ -372,6 +391,10 @@ def _summary_text(summary):
         pull = summary.get("{}_pull".format(category))
         if pull and pull.get("pulled_applied"):
             parts.append("{} pull {}".format(category, pull["pulled_applied"]))
+    if summary.get("resume_points", 0) is None:
+        parts.append("resume points failed, see log")
+    elif summary.get("resume_points"):
+        parts.append("resume points {}".format(summary["resume_points"]))
     return "{} ({})".format(", ".join(parts) or "no changes", datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 

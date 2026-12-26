@@ -9,6 +9,7 @@ This addon connects Kodi to MDBList: live scrobbling while you watch, plus two-w
 | Live scrobbling | Kodi → MDBList | Real-time progress updates while playing |
 | Watched status sync | Two-way | Live push on any watched/unwatched change, remote changes pulled in the background |
 | Ratings sync | Two-way | Sent within 2 minutes, remote changes pulled in the background |
+| Resume points | MDBList → Kodi | Off by default: continue in Kodi what you paused on another device |
 | Library/collection sync | Kodi → MDBList | Reflects what's actually in your Kodi library, including removals |
 | Watchlist | Add / remove / browse | Context menu add/remove, plus a browsable watchlist directory |
 | Rating prompt | Kodi → MDBList (+ Kodi library) | Optional dialog after playback |
@@ -115,7 +116,7 @@ The following examples provide the usual structure which will be used for sendin
 
 ## Sync (watched status, ratings, collection)
 
-All three are configured under **Settings > Sync**, and are off by default:
+All are configured under **Settings > Sync**, and are off by default:
 
 | Setting | Description |
 |---------|-------------|
@@ -123,6 +124,7 @@ All three are configured under **Settings > Sync**, and are off by default:
 | Sync ratings (two-way) | `sync.ratings.enabled` |
 | Sync library/collection status (Kodi to MDBList only) | `sync.collection.enabled` |
 | Also send media info (resolution, HDR, audio) | `sync.collection.media`, default off -- sends each file's media info with the collection; reading it makes full syncs slower on big libraries |
+| Resume points from MDBList | `sync.resume.enabled`, default off -- see below |
 | Sync after library scan finishes | `sync.on_library_scan`, default on |
 | Sync now | Runs a full sync immediately |
 | Last sync | Read-only status of the most recent run |
@@ -151,6 +153,7 @@ All three are configured under **Settings > Sync**, and are off by default:
 - A title that's in the library more than once has one watched state and rating: changing one copy changes the others.
 - A change you make in Kodi while a sync is running isn't overwritten by what that sync pulls from MDBList: it's sent to MDBList on the next sync.
 - Starting a watched title again and stopping partway leaves it as MDBList has it: the rewatch is sent when you finish it.
+- **Resume points**, if turned on, are pulled by the same 10-minute check. Only an unwatched title gets one, and only when it was paused after it was last played in Kodi. Left out: positions under 3 minutes in, and files with several episodes. Clearing a resume point on MDBList doesn't clear it in Kodi.
 - Collection/library sync has no pull direction: MDBList reflects what's in your Kodi library, not the other way around, since Kodi can't materialize a file it doesn't have.
 
 ### Conflict resolution
