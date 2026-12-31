@@ -304,10 +304,10 @@ class KodiEventTests(SyncTestCase):
             world.add("a", watched=W1)
             world.add("b", "heat")
             world.sync()
+            world.mdblist.sent.clear()
             notify(world, "a", playcount=0)
             world.kodi.update({"b": {"watched": W3}})
             notify(world, "b", playcount=1)
-            world.mdblist.sent.clear()
             wait_for_worker()
             self.assertEqual((world.mdblist.sent, queue("watched")), (["watch heat"], {}))
 
