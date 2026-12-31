@@ -287,14 +287,14 @@ class KodiEventTests(SyncTestCase):
             world.mdblist.sent.clear()
             waits = []
 
-            def sleep(seconds):
+            def wait(seconds):
                 if seconds == live_sync.GATHER_SECONDS:
                     waits.append(seconds)
                 if len(waits) == 50 and world.kodi.items["a"]["watched"]:
                     sync_orchestrator.run()  # it changes nothing about it
                     world.kodi.update({"a": {"watched": None}})
                     sync_orchestrator.run()
-            with mock.patch.object(live_sync.time, "sleep", sleep):
+            with mock.patch.object(live_sync.xbmc.Monitor(), "waitForAbort", wait):
                 notify(world, "a", playcount=0)
                 wait_for_worker()
             self.assertEqual((world.mdblist.sent, len(waits)), (["unwatch matrix"], 51))
@@ -310,6 +310,25 @@ class KodiEventTests(SyncTestCase):
             notify(world, "b", playcount=1)
             wait_for_worker()
             self.assertEqual((world.mdblist.sent, queue("watched")), (["watch heat"], {}))
+
+    def test_closing_kodi_ends_the_wait_and_sends_what_is_saved(self):
+        with self.world() as world:
+            world.add("a", watched=W1)
+            world.add("b", "heat", W1)
+            world.sync()
+            world.mdblist.sent.clear()
+            waits = []
+
+            def wait(seconds):
+                waits.append(seconds)
+                if len(waits) == 1:  # a second one while it waits; Kodi never saves the first
+                    world.kodi.update({"b": {"watched": None}})
+                    notify(world, "b", playcount=0)
+                return len(waits) > 1
+            with mock.patch.object(live_sync.xbmc.Monitor(), "waitForAbort", wait):
+                notify(world, "a", playcount=0)
+                wait_for_worker()
+            self.assertEqual((world.mdblist.sent, len(waits)), (["unwatch heat"], 3))
 
     def test_changes_are_sent_in_the_order_they_were_made(self):
         # The first one is saved last

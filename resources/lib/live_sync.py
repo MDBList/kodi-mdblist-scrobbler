@@ -1,7 +1,6 @@
 """Sends what's marked, unmarked or watched in Kodi to MDBList right away. It's
 queued first: should sending fail, the next sync does it."""
 import threading
-import time
 
 import xbmc
 
@@ -42,14 +41,19 @@ def handle_playcount(dbtype, dbid, playcount):
 
 def _work():
     global _running
+    monitor = xbmc.Monitor()
     while True:
-        time.sleep(GATHER_SECONDS)
+        closing = monitor.waitForAbort(GATHER_SECONDS)
         with _lock:
             changes = dict(_pending)
             _pending.clear()
             if not changes:
                 _running = False
                 return
+        if closing:
+            # Once more, for what Kodi has saved: the next sync wouldn't know
+            # that something was unmarked
+            changes = {key: (playcount, at, ATTEMPTS) for key, (playcount, at, _) in changes.items()}
         try:
             again = push(changes)
         except Exception as exception:
