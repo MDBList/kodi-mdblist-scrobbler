@@ -26,6 +26,8 @@ class RequestTests(unittest.TestCase):
         self.sent = mock.Mock(side_effect=lambda *args, **kwargs: self.replies.pop(0))
         for patch in (mock.patch.object(mdblist_api, "_limit", None), mock.patch.object(mdblist_api, "auth_params", lambda: self.auth),
                       mock.patch.object(mdblist_api.requests, "request", self.sent), mock.patch.object(mdblist_api.time, "sleep"),
+                      # Of its own: this clock's times would hold back other tests' requests
+                      mock.patch.object(mdblist_api, "_READ_PACER", mdblist_api._RequestPacer(0.32)),
                       mock.patch.object(mdblist_api.time, "monotonic", lambda: self.clock)):
             patch.start()
             self.addCleanup(patch.stop)
