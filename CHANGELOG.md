@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.3.22] - 2026-12-31
+
+* New option in Settings > Sync, off by default: resume points from MDBList, to continue in Kodi what you paused on another device.
+* Watched and ratings sync is rewritten and simpler. A change that can't be sent is kept, also when Kodi is closed, and sent once MDBList can be reached.
+* Clearing a rating in Kodi no longer removes it from MDBList, as Kodi also loses ratings when a title's information is refreshed. To remove one, clear it on MDBList.
+* Several copies of a title in your library now share the same watched status and rating.
+* A title finished on another device no longer keeps its resume point.
+* Skipping through a video is sent as one seek.
+* The daily full sync also happens on devices that are switched off every night.
+* Fixed a power loss while the login is saved disconnecting the account. The Status setting now shows when the login has expired.
+
 ## [1.3.21] - 2026-12-25
 
 * Fixed a rating given after playback being lost without a message, and the next playlist item possibly not being scrobbled, when the add-on's sync data file couldn't be read or written, for example while a backup had it locked.
