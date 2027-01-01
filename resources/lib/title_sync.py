@@ -28,7 +28,7 @@ def _copy_key(record):
     """Changes when the file is replaced: Kodi can give the new file the old
     one's dbid, so the path and the date it was added are part of it."""
     text = "{}|{}".format(record.get("file"), record.get("dateadded"))
-    return "{}:{}:{}".format(record["dbtype"], record["dbid"], hashlib.sha1(text.encode("utf-8")).hexdigest()[:12])
+    return "{}:{}:{}".format(record["dbtype"], record["dbid"], hashlib.sha1(text.encode("utf-8", "surrogateescape")).hexdigest()[:12])
 
 
 def _value(category, playcount, lastplayed, rating):

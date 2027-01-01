@@ -35,7 +35,7 @@ def _copy(record):
     media = record.get("media") or {}
     if not media:
         return None
-    digest = hashlib.sha1((record.get("file") or "").encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha1((record.get("file") or "").encode("utf-8", "surrogateescape")).hexdigest()[:16]
     return dict(media, copy_key="f-" + digest)
 
 

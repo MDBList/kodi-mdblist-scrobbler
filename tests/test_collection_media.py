@@ -8,7 +8,7 @@ Run from the repo root (kodistubs provides xbmc):
 import unittest
 from unittest import mock
 
-from resources.lib import collection_sync, library_snapshot, media_info, sync_payload
+from resources.lib import collection_sync, library_snapshot, media_info, sync_payload, title_sync
 
 
 class MediaInfoTests(unittest.TestCase):
@@ -104,6 +104,12 @@ class CollectionSyncTests(unittest.TestCase):
         rebuilt = dict(self.record(907, "uhd_4k"), file="/m/1.mkv")  # same file, new dbid
         self.assertEqual(self.items(rebuilt)["movie:tmdb:157336"]["copies"], before)
         self.assertTrue(before[0]["copy_key"].startswith("f-"))
+
+    def test_a_file_name_that_is_not_utf8_has_a_copy_key(self):
+        # As Python gets a Latin-1 name from Kodi
+        record = dict(self.record(1, "uhd_4k"), file=b"/m/Am\xe9lie.mkv".decode("utf-8", "surrogateescape"))
+        self.assertTrue(self.items(record)["movie:tmdb:157336"]["copies"][0]["copy_key"].startswith("f-"))
+        self.assertTrue(title_sync._copy_key(record).startswith("movie:1:"))
 
     def test_item_keys_stay_the_id_indexed_ones(self):
         # Entries with different id sets keep the keys the id index gives them, so
