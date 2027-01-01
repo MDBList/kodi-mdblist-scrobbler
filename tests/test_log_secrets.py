@@ -1,15 +1,17 @@
-"""A failed request's error text, which the add-on logs, doesn't carry the
-URL: it holds an API key or the login code.
+"""What the add-on logs holds no secrets: not the URL in a failed request's
+error text (an API key or the login code), nor the file paths in Kodi's replies
+(a network share's password).
 
 Run from the repo root (kodistubs provides xbmc):
   uv run python -m unittest tests.test_log_secrets
 """
+import json
 import unittest
 from unittest import mock
 
 import requests
 
-from resources.lib import mdblist_api, player_monitor
+from resources.lib import mdblist_api, player_monitor, utils
 from resources.lib.utils import request_error
 
 SECRET = "s3cr3tkey"
@@ -49,6 +51,15 @@ class LogSecretsTests(unittest.TestCase):
                 "stop", "/v2/scrobble/stop", "https://api.mdblist.com/v2/scrobble/stop?apikey=" + SECRET, {}, None,
             )
         self.assertIsNone(result)
+        self.assertTrue(log.called)
+        for call in log.call_args_list:
+            self.assertNotIn(SECRET, call.args[0])
+
+    def test_kodis_reply_is_not_logged(self):
+        movies = {"movies": [{"movieid": 1, "file": "smb://user:{}@nas/movies/a.mkv".format(SECRET)}]}
+        with mock.patch.object(utils.xbmc, "executeJSONRPC", return_value=json.dumps({"result": movies})), \
+                mock.patch.object(utils.xbmc, "log") as log:
+            self.assertEqual(utils.jsonrpc_request("VideoLibrary.GetMovies", {"properties": ["file"]}), movies)
         self.assertTrue(log.called)
         for call in log.call_args_list:
             self.assertNotIn(SECRET, call.args[0])
