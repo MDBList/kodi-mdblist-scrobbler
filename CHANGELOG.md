@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.23] - 2027-01-01
+
+* Fixed the debug log including file paths from your library, which could contain the user name and password of a network share. If you posted a debug log publicly and your share's path has a password in it, change that password.
+* Fixed the sync stopping with an error at a file whose name isn't valid UTF-8.
+* Closing Kodi no longer waits for a watched change that's still being retried.
+
 ## [1.3.22] - 2026-12-31
 
 * New option in Settings > Sync, off by default: resume points from MDBList, to continue in Kodi what you paused on another device.
